@@ -75,7 +75,7 @@ export function createEndFx({ ctx, atlas, drawFrame, W }) {
     },
     portalUpdate(dtMs, endX, endY, main, on) {
       const P = portal;
-      if (!on || !(endX > 0)) { P.parts.length = 0; P.acc = 0; return; }
+      if (!on || !(endX > 0) || window.enableParticles === false) { P.parts.length = 0; P.acc = 0; return; }
       P.acc += dtMs;
       while (P.acc >= 10) {
         P.acc -= 10;
@@ -113,7 +113,7 @@ export function createEndFx({ ctx, atlas, drawFrame, W }) {
       rays = rays.filter((r) => !(r.fade >= 0 && r.fade >= r.fadeDur));
       for (const e of emitters) {
         const n = Math.min(e.quantity, e.left); e.left -= n;
-        for (let i = 0; i < n; i++) {
+        for (let i = 0; window.enableParticles !== false && i < n; i++) {
           const a = rnd(0, 360) * Math.PI / 180, sp = rnd(e.speed[0], e.speed[1]);
           parts.push({ x: e.x + rnd(e.ex[0], e.ex[1]), y: e.y + rnd(e.ey[0], e.ey[1]), vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, age: 0, life: rnd(e.life[0], e.life[1]), e });
         }

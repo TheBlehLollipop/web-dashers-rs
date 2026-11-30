@@ -317,8 +317,9 @@ impl Ui {
             // texture names are `<prefix>_NN_PP_001.png`; the icon number is replaced
             let src = match part.texture.strip_prefix(prefix) { Some(rest) => { let rest = rest.trim_start_matches('_'); let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit()); format!("{}{}", base_name, tail) } None => part.texture.clone() };
             let z = if part.z == 0.0 && part.tag != 0 && false { part.tag as f64 } else { part.z };
-            for (variant, tint, dz) in [("base", if muted && !self.gar.grid_colored { 0xAFAFAF } else { self.gar.main }, 0.0), ("overlay", if muted && !self.gar.grid_colored { 0xffffff } else { self.gar.second }, -0.04), ("extra", -1, 0.08)] {
-                let name = match variant { "overlay" => src.replace("_001.png", "_2_001.png"), "extra" => src.replace("_001.png", "_extra_001.png"), _ => src.clone() };
+            let glow_variant = if !muted && self.gar.glow_on { Some(("glow", self.gar.glow, -100.0)) } else { None };
+            for (variant, tint, dz) in glow_variant.into_iter().chain([("base", if muted && !self.gar.grid_colored { 0xAFAFAF } else { self.gar.main }, 0.0), ("overlay", if muted && !self.gar.grid_colored { 0xffffff } else { self.gar.second }, -0.04), ("extra", -1, 0.08)]) {
+                let name = match variant { "glow" => src.replace("_001.png", "_glow_001.png"), "overlay" => src.replace("_001.png", "_2_001.png"), "extra" => src.replace("_001.png", "_extra_001.png"), _ => src.clone() };
                 let Some((a, f)) = self.gar_atlas(&name) else { continue };
                 let (w, h) = self.gar_size(&a, &f);
                 let img = self.image(&a, &f, part.pos.0 * local_x, -(part.pos.1 + local_y), depth, 1.0);

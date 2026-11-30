@@ -67,6 +67,7 @@
     stop() { this.on = false; }
     clear() { this.parts.length = 0; }
     emit(n, x, y) {
+      if (window.enableParticles === false) return; // the Particles option (upstream patches ParticleEmitter.emitParticle)
       for (let i = 0; i < n; i++) {
         const a = rnd(this.angle[0], this.angle[1]) * Math.PI / 180, sp = typeof this.speed === "number" ? this.speed : rnd(this.speed[0], this.speed[1]);
         const life = typeof this.life === "number" ? this.life : rnd(this.life[0], this.life[1]);

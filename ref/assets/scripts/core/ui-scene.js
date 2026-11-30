@@ -2727,7 +2727,7 @@ this._menuFsBtn = this.add.image(33, 33, "GJ_WebSheet", _0x28fa5b ? "toggleFulls
             ? (isSpiderLegTag ? 1.8 : 1)
             : ((isRobotLegTag || isRobotArmTag) ? 1.8 : 1);
           const variants = [
-            ...(!muted && window.iconGlowEnabled ? [{ kind: "glow", frame: _selectorVariantFrameName(sourceTexture, "glow"), tint: window.iconGlowColor, z: zValue * 0.1 - 0.06 }] : []),
+            ...(!muted && window.iconGlowEnabled ? [{ kind: "glow", frame: _selectorVariantFrameName(sourceTexture, "glow"), tint: window.iconGlowColor, z: zValue * 0.1 - 100 }] : []),
             { kind: "base", frame: sourceTexture, tint: (muted && !window.iconGridColored) ? 0xAFAFAF : window.mainColor, z: zValue * 0.1 },
             { kind: "overlay", frame: _selectorVariantFrameName(sourceTexture, "overlay"), tint: (muted && !window.iconGridColored) ? 0xffffff : window.secondaryColor, z: zValue * 0.1 - 0.04 },
             { kind: "extra", frame: _selectorVariantFrameName(sourceTexture, "extra"), tint: null, z: zValue * 0.1 + 0.08 }
@@ -4989,6 +4989,7 @@ this._menuFsBtn = this.add.image(33, 33, "GJ_WebSheet", _0x28fa5b ? "toggleFulls
           "Solid Wave Trail": "Removes the extra details of the wave trail.",
           "Show CPS": "Shows when you click in a level in the top left of your screen.",
           "Show Glow": "Shows glow for basic object sets.",
+          "Particles": "Turns every particle effect on or off, including the player trails and portals.",
           "Cull Distance": "Changes how many objects are shown. [DOES NOT SAVE!!]",
           "Default Mini Icon": "Sets player icon in min mode to default.",
           "Safe Mode": "Enables when Noclip or Speedhack are on. Disables level Completion when enabled.",
@@ -5405,6 +5406,14 @@ this._menuFsBtn = this.add.image(33, 33, "GJ_WebSheet", _0x28fa5b ? "toggleFulls
               25,
               true,
               "Enable Orb Guide"
+          );
+           createToggle(container, column2X, startY + (spacingY * 5), "Particles",
+              () => window.enableParticles !== false,
+              (v) => window.enableParticles = v,
+              null,
+              25,
+              true,
+              "Particles"
           );
            createToggle(container, column2X, startY + (spacingY * 4), "Default Mini Icon",
               () => window.enableMiniIcon,

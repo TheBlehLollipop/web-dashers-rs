@@ -598,7 +598,7 @@ async function main() {
     if (fromEnd) { afx.stopMusic(); fadeTo(1, 400).then(() => { back(); return fadeTo(0, 400); }); } else back();
   };
   const doResume = () => { if (!paused) return; paused = false; w.wd_ui_pause(0, 0, 0, 0, 0); if (ac) ac.resume(); };
-  const OPT_DEFAULTS = { noclip: 0, showPercentage: 1, percentDecimals: 0, showHitboxes: 0, progressBar: 0, hitboxTrail: 0, showFPS: 0, hidePauseBtn: 0, hidePracticeUI: 0, solidWaveTrail: 0, noclipAccuracy: 0, hitboxesOnDeath: 0, createObjectIds: 0, showObjectIds: 0, showCPS: 0, speedHack: 1, respawnDelay: 1, macroBot: 0, practiceMusicSync: 0, enableLDM: 0, showGlow: 1, enablePortalGuide: 1, enableOrbGuide: 0, enableMiniIcon: 0, cullDistance: 3 };
+  const OPT_DEFAULTS = { noclip: 0, showPercentage: 1, percentDecimals: 0, showHitboxes: 0, progressBar: 0, hitboxTrail: 0, showFPS: 0, hidePauseBtn: 0, hidePracticeUI: 0, solidWaveTrail: 0, noclipAccuracy: 0, hitboxesOnDeath: 0, createObjectIds: 0, showObjectIds: 0, showCPS: 0, speedHack: 1, respawnDelay: 1, macroBot: 0, practiceMusicSync: 0, enableLDM: 0, showGlow: 1, enablePortalGuide: 1, enableOrbGuide: 0, enableMiniIcon: 0, enableParticles: 1, cullDistance: 3 };
   let settingsRaw = null, settingsVal = {};
   // number options keep the ranges of their boxes (a stored 0, 1e300 or text would otherwise break the Options page and the sim)
   const NUM_RANGES = { speedHack: [0.1, 10, 1], respawnDelay: [0, 10, 1], cullDistance: [0, 3, 0] };
@@ -975,18 +975,10 @@ async function main() {
     if (w.wd_macro_state() === 2 && !paused && !won) t("Botted", cpsY + (S.showCPS ? 20 : 0), 0xff0000);
     ctx.restore();
   };
-  // Phaser's `smoothStep` (TimeStep.smoothDelta): the frame time is the mean of the last 10, so a 200 Hz display does not make motion jitter with its timer
-  const deltaHist = new Array(10).fill(1000 / 60); let deltaIdx = 0;
-  const smoothDelta = (t) => {
-    if (t > 200) t = Math.min(deltaHist[deltaIdx], 200);
-    deltaHist[deltaIdx] = t; deltaIdx = (deltaIdx + 1) % 10;
-    let sum = 0; for (let i = 0; i < 10; i++) sum += deltaHist[i];
-    return sum / 10;
-  };
   const loop = (now) => {
     if (PROF) { tp = performance.now(); P.frame = (P.frame ?? 16) * 0.97 + (now - last) * 0.03; }
     if (clicks.length && ++tick % 6 === 0 && clickIdx < clicks.length) { const x = clicks[clickIdx++], y = clicks[clickIdx++]; w.wd_ui_pointer(0, x, y); w.wd_ui_pointer(2, x, y); }
-    const dt = Math.min(100, smoothDelta(Math.max(0, now - last))); last = now;
+    const dt = Math.min(100, Math.max(0, now - last)); last = now; { const ep = readSettings().enableParticles; window.enableParticles = ep !== false && ep !== 0 && ep !== "0"; }
     w.wd_ui_step(dt);
     if (window.WD_EDITOR_ON) {
       edPtStep(); w.wd_ed_frame(dt, edKeys());

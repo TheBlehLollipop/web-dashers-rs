@@ -138,7 +138,7 @@ pub struct InputDef { pub text: usize, pub key: &'static str, pub min: f64, pub 
 
 fn fmt_num(v: f64) -> String { if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{}", v) } }
 
-const INFO: [(&str, &str); 21] = [
+const INFO: [(&str, &str); 22] = [
     ("Enable Portal Guide", "Enables extra indicators on portals."),
     ("Enable Orb Guide", "Enables extra indicators on orbs."),
     ("Practice Music Bypass", "Plays normal mode music in practice mode."),
@@ -155,6 +155,7 @@ const INFO: [(&str, &str); 21] = [
     ("Solid Wave Trail", "Removes the extra details of the wave trail."),
     ("Show CPS", "Shows when you click in a level in the top left of your screen."),
     ("Show Glow", "Shows glow for basic object sets."),
+    ("Particles", "Turns every particle effect on or off, including the player trails and portals."),
     ("Cull Distance", "Changes how many objects are shown. [DOES NOT SAVE!!]"),
     ("Default Mini Icon", "Sets player icon in min mode to default."),
     ("Hide Pause Button", "Hides the pause button during gameplay. Prevents accidental clicks."),
@@ -180,12 +181,13 @@ const VISUAL_L: [ToggleDef; 6] = [
     ("Solid Wave Trail", "solidWaveTrail", "", 25.0, Some("Solid Wave Trail")),
     ("Show CPS", "showCPS", "", 25.0, Some("Show CPS")),
 ];
-const VISUAL_R: [ToggleDef; 5] = [
+const VISUAL_R: [ToggleDef; 6] = [
     ("Show Glow", "showGlow", "", 25.0, Some("Show Glow")),
     ("Object ID Labels", "createObjectIds", "showObjectIds", 20.0, None),
     ("Enable Portal Guide", "enablePortalGuide", "", 22.0, Some("Enable Portal Guide")),
     ("Enable Orb Guide", "enableOrbGuide", "", 25.0, Some("Enable Orb Guide")),
     ("Default Mini Icon", "enableMiniIcon", "", 25.0, Some("Default Mini Icon")),
+    ("Particles", "enableParticles", "", 25.0, Some("Particles")),
 ];
 
 /// a vertically scrolling list: `content` is moved up by `y` (wheel or drag on `zone`)
