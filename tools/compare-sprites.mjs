@@ -17,7 +17,7 @@ const stream = (seed0) => { let s = seed0 >>> 0; return () => ((s = (s * 1664525
 const enc = new TextEncoder();
 const put = (str) => { const b = enc.encode(str); const p = w.wd_alloc(Math.max(1, b.length)); new Uint8Array(w.memory.buffer, p, b.length).set(b); return [p, b.length]; };
 for (const f of fs.readdirSync(root + "ref/assets/sheets").filter((n) => n.endsWith(".json") && !/AnimDesc/.test(n))) {
-  const [np, nl] = put(f.replace(/\.json$/, ""));
+  const [np, nl] = put(f.replace(/\.json$/, "").replace(/^PixelSheet_01$/, "PixelSheet_01-hd"));
   const [jp, jl] = put(fs.readFileSync(root + "ref/assets/sheets/" + f, "utf8"));
   w.wd_atlas_add(np, nl, jp, jl);
 }
@@ -54,7 +54,7 @@ for (let li = 0; li < files.length; li++) {
   const js = [];
   for (const lo of normalized) {
     const def = ctx.getObjectFromId(lo.id);
-    if (def && def.type === ctx.triggerType) { L._nextObjectId++; js.push([]); continue; }
+    if (def && def.type === ctx.triggerType && ![1813, 2069, 3645].includes(Number(lo.id))) { L._nextObjectId++; js.push([]); continue; }
     const b = created.length;
     L._spawnObject(lo);
     js.push(created.slice(b).filter((c) => c.kind === "image" && !c._eeEditorTrigger).map(snap));

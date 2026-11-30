@@ -39,6 +39,14 @@ pub mod pslope;
 pub mod pspider;
 pub mod game;
 pub mod triggers;
+pub mod channels;
+pub mod generic;
+pub mod trigger_raw;
+pub mod level_gradients;
+pub mod level_areas;
+pub mod level_advanced;
+pub mod level_particles;
+pub mod shaders;
 pub mod pdual;
 pub mod jsonread;
 pub mod visual;
@@ -195,6 +203,7 @@ pub unsafe extern "C" fn wd_game_set_state(ptr: *mut f64) {
     let gm = guard.as_mut().unwrap();
     let mut it = a.iter().copied();
     gm.p.unpack(&mut it); gm.g.unpack(&mut it); gm.e.unpack(&mut it);
+    gm.e.has_level_events = true;
 }
 
 /// Runs one frame; returns the length of the log (`|`-joined) left in the result buffer.
@@ -255,7 +264,8 @@ fn out_str(s: String) -> usize { let mut o = OUT.lock().unwrap(); *o = s.into_by
 /// Builds the whole game (colliders and triggers) from a level string; returns the number of colliders.
 #[no_mangle]
 pub unsafe extern "C" fn wd_game_load_level(ptr: *const u8, len: usize) -> usize {
-    let input = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
+    let mut input = String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned();
+    if input.contains('\0') { input = input.replace('\0', "").trim().to_string(); }
     let lvl = level::parse_level(&input);
     let official = *OFFICIAL.lock().unwrap();
     let mut g = game::Game::from_level_official(&lvl, official);
@@ -272,6 +282,73 @@ pub unsafe extern "C" fn wd_game_load_level(ptr: *const u8, len: usize) -> usize
     *GAME.lock().unwrap() = Some(g);
     n
 }
+/// `getShaderUniforms()` for the frame as JSON (`null` when no shader effect is active)
+#[no_mangle]
+pub extern "C" fn wd_shader_uniforms() -> usize { out_str(with_game(|g| g.shader_uniforms_json())) }
+/// 2.2 visual triggers (gradients/areas/advanced/particles): parsed data and live state as JSON.
+#[no_mangle]
+pub extern "C" fn wd_v22_state() -> usize {
+    out_str(with_game(|g| {
+        let f = json::num;
+        let gens: Vec<String> = g.trig.l.generics.iter().map(|t| {
+            let base = format!("{{\"id\":{},\"kind\":{},\"x\":{},\"y\":{},\"target\":{},\"center\":{},\"groups\":[{}]",
+                t.object_id, json::str_lit(t.kind.name()), f(t.x), f(t.y), t.target, t.center,
+                t.b.groups.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(","));
+            let extra = match t.kind {
+                crate::generic::K::Gradient => {
+                    let q = &t.gradient;
+                    format!(",\"gradient\":{{\"id\":{},\"layer\":{},\"blend\":{},\"groups\":[{}],\"vertex\":{},\"disable\":{},\"disableAll\":{},\"color1\":{},\"color2\":{},\"rotation\":{},\"z\":{},\"hsv1\":{},\"hsv2\":{}}}",
+                        q.id, q.layer, q.blend, q.groups.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(","), q.vertex_mode, q.disable, q.disable_all, q.color1, q.color2, f(q.rotation), q.z,
+                        q.hsv1.map_or("null".to_string(), |h| format!("[{},{},{},{},{}]", f(h.h), f(h.s), f(h.v), h.s_add, h.v_add)),
+                        q.hsv2.map_or("null".to_string(), |h| format!("[{},{},{},{},{}]", f(h.h), f(h.s), f(h.v), h.s_add, h.v_add)))
+                }
+                crate::generic::K::Area => {
+                    let a = &t.area;
+                    format!(",\"area\":{{\"id\":{},\"effectId\":{},\"groups\":[{}]}}", a.id, a.effect_id, a.groups.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(","))
+                }
+                crate::generic::K::AdvFollow => {
+                    let a = &t.adv;
+                    format!(",\"adv\":{{\"target\":{},\"mode\":{},\"xOnly\":{},\"yOnly\":{},\"controlId\":{},\"useControlId\":{},\"followId\":{}}}", a.follow_target, a.mode, a.x_only, a.y_only, a.control_id, a.use_control_id, a.follow_id)
+                }
+                crate::generic::K::KeyframeAnim => {
+                    let k = &t.key;
+                    format!(",\"key\":{{\"animGroup\":{},\"timeMod\":{},\"posXMod\":{},\"posYMod\":{},\"rotMod\":{},\"scaleXMod\":{},\"scaleYMod\":{}}}", k.anim_group, f(k.time_mod), f(k.pos_x_mod), f(k.pos_y_mod), f(k.rot_mod), f(k.scale_x_mod), f(k.scale_y_mod))
+                }
+                _ => String::new(),
+            };
+            format!("{}{}}}", base, extra)
+        }).collect();
+        let kfs: Vec<String> = g.trig.gen.keyframes.iter().map(|k| format!("[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]",
+            f(k.x), f(k.y), k.groups.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("."), k.anim, k.index, k.ref_only, k.close_loop, k.curve, k.time_mode, f(k.duration), k.easing, f(k.rate), k.target, k.spawn_group, f(k.spawn_delay), f(k.rotation), k.direction, f(k.revolutions), f(k.scale_x), f(k.scale_y))).collect();
+        let follows: Vec<String> = g.trig.gen.adv.follows.iter().map(|x| format!("[{},{},{},{},{},{},{},{},{},{}]", x.trig, x.follow_target, f(x.vx), f(x.vy), f(x.dir_x), f(x.dir_y), f(x.started as u8 as f64), f(x.rot), f(x.delay), f(x.max_speed))).collect();
+        let anims: Vec<String> = g.trig.gen.adv.anims.iter().map(|x| format!("[{},{},{},{},{},{},{},{},{}]", x.trig, x.anim_id, x.target, x.run, f(x.elapsed), f(x.last_x), f(x.last_y), f(x.last_rot), f(x.last_sx))).collect();
+        let effects: Vec<String> = g.trig.gen.area.effects.iter().map(|e| {
+            let ps: Vec<String> = crate::level_areas::AREA_KEYS.iter().map(|&k| f(*e.params.get(&k).unwrap_or(&0.0))).collect();
+            format!("[{},{},{},{},{},{},{},{},{},{}]", e.ty, e.trig, e.effect_id, e.target, f(e.center), f(e.mode), e.inwards, e.relative, e.xy_mode, ps.join(","))
+        }).collect();
+        let enters: Vec<String> = g.trig.gen.area.enter.iter().map(|e| {
+            let ps: Vec<String> = crate::level_areas::AREA_KEYS.iter().map(|&k| f(*e.params.get(&k).unwrap_or(&0.0))).collect();
+            format!("[{},{},{},{},{},{},{}]", e.ty, e.trig, e.effect_id, f(e.channel), f(e.side), e.xy_mode, ps.join(","))
+        }).collect();
+        let systems: Vec<String> = g.trig.gen.particles.systems.iter().map(|s| format!("[{},{},{},{},{},{},{},{}]", s.sprite, json::str_lit(&s.frame), s.triggered, s.started, s.emitter_on, s.grouped, s.particles.len(), f(s.gravity_x))).collect();
+        let quads: Vec<String> = g.fx.gradient_quads.iter().map(|q| format!("[{},{},{},{},{},{},{},{},{}]", f(q.x0), f(q.y0), f(q.x2), f(q.y2), q.tl.r, q.tl.g, q.tl.b, f(q.tl.a), q.blend)).collect();
+        format!("{{\"generics\":[{}],\"keyframes\":[{}],\"follows\":[{}],\"anims\":[{}],\"area\":[{}],\"enter\":[{}],\"particles\":[{}],\"quads\":[{}]}}",
+            gens.join(","), kfs.join(","), follows.join(","), anims.join(","), effects.join(","), enters.join(","), systems.join(","), quads.join(","))
+    }))
+}
+
+/// Test hook: fire every generic once and refresh the 2.2 visual state (gradients, areas, particles).
+#[no_mangle]
+pub extern "C" fn wd_v22_fire_all() {
+    with_game(|g| {
+        for ti in 0..g.trig.l.generics.len() {
+            let e = g.eff(ti, None);
+            g.fire_generic(ti, e);
+        }
+        g.update_gradients();
+    });
+}
+
 #[no_mangle]
 pub extern "C" fn wd_trig_lists() -> usize { out_str(with_game(|g| g.trigger_lists_json())) }
 #[no_mangle]
@@ -298,8 +375,27 @@ pub extern "C" fn wd_trig_frame(px: f64, py: f64, cx: f64, cy: f64, dt: f64, has
     });
 }
 #[no_mangle]
+pub extern "C" fn wd_cam_step(cx: f64, py: f64, flags: u32, q: f64, out: *mut f64) {
+    with_game(|g| {
+        g.camera_x = cx + triggers::or0(g.trig.gen.camera_offset.0) + triggers::or0(g.trig.gen.gameplay_offset.0);
+        g.p.y = py;
+        g.p.gravity_flipped = flags & 1 != 0; g.p.is_flying = flags & 2 != 0; g.p.is_ufo = flags & 4 != 0; g.p.is_wave = flags & 8 != 0;
+        g.p.is_ball = flags & 16 != 0; g.p.is_swing = flags & 32 != 0; g.p.is_spider = flags & 64 != 0;
+        g.camera_y_block(q);
+        unsafe { *out = g.camera_x; *out.add(1) = g.camera_y; }
+    });
+}
+#[no_mangle]
+pub extern "C" fn wd_set_rotate_gameplay(on: u32) { with_game(|g| g.rotate_gameplay_enabled = on != 0); }
+#[no_mangle]
+pub extern "C" fn wd_frame_key() -> u32 { with_game(|g| (if g.trig.gen.direction < 0.0 { 1 } else { 0 }) + (if g.trig.gen.gameplay_sideways { 2 } else { 0 })) }
+#[no_mangle]
+pub extern "C" fn wd_set_sideways(on: u32) { with_game(|g| { g.trig.gen.gameplay_sideways = on != 0; g.sync_floor_ceiling(); }); }
+#[no_mangle]
+pub extern "C" fn wd_cam_reset() { with_game(|g| { g.camera_y = 0.0; g.follow_camera_y = None; }); }
+#[no_mangle]
 pub extern "C" fn wd_trig_reset(which: u32) {
-    with_game(|g| match which { 0 => g.reset_move(), 1 => g.reset_rotate(), 2 => g.reset_toggle(), 3 => g.reset_spawn(), 4 => g.reset_stop(), 5 => g.reset_follow_y(), 6 => g.reset_follow(), 13 => g.reset_color(), 14 => g.reset_pulse(), 15 => g.reset_channel_blending(), 16 => g.cm.reset(), 17 => g.reset_alpha(), 18 => { g.reset_shake(); g.reset_player_vis(); g.reset_animation(); g.reset_enter_effect() } 19 => g.reset_time_warp(), 7 => g.reset_on_death(), 8 => g.reset_touch(), 9 => g.reset_pickup(), 10 => g.reset_count(), 11 => g.reset_instant_count(), _ => g.reset_collision() });
+    with_game(|g| match which { 0 => g.reset_move(), 1 => g.reset_rotate(), 2 => g.reset_toggle(), 3 => g.reset_spawn(), 4 => g.reset_stop(), 5 => g.reset_follow_y(), 6 => g.reset_follow(), 13 => g.reset_color(), 14 => g.reset_pulse(), 15 => g.reset_channel_blending(), 16 => g.cm.reset(), 17 => g.reset_alpha(), 18 => { g.reset_shake(); g.reset_player_vis(); g.reset_animation(); g.reset_enter_effect() } 19 => g.reset_generic(false), 7 => g.reset_on_death(), 8 => g.reset_touch(), 9 => g.reset_pickup(), 10 => g.reset_count(), 11 => g.reset_instant_count(), _ => g.reset_collision() });
 }
 /// Collision sections (`{index: [collider indices]}`) and the disabled colliders.
 #[no_mangle]
@@ -310,6 +406,12 @@ pub extern "C" fn wd_trig_sections() -> usize {
         format!("{{\"sections\":{{{}}},\"length\":{},\"disabled\":[{}]}}", secs.join(","), g.sections_len, dis.join(","))
     }))
 }
+#[no_mangle]
+pub extern "C" fn wd_game_event(event: f64, extra: f64, extra2: f64) { with_game(|g| g.game_event(event as i64, extra as i64, extra2 as i64)); }
+#[no_mangle]
+pub extern "C" fn wd_toggle_block(ci: f64) { with_game(|g| g.activate_toggle_block(ci as usize)); }
+#[no_mangle]
+pub extern "C" fn wd_trig_attempts(v: f64) { with_game(|g| g.trig.gen.attempts = v); }
 #[no_mangle]
 pub extern "C" fn wd_trig_death() { with_game(|g| g.trigger_on_death()); }
 #[no_mangle]
@@ -548,7 +650,7 @@ pub unsafe extern "C" fn wd_visual_level(ptr: *const u8, len: usize) -> usize {
     let mut b = visual::Builder::new(atlases, &mut rng);
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for o in &objects {
-        let is_trigger = matches!(objects::object_from_id(o.id.unwrap_or(0)), Some(d) if d.ty == Some("trigger"));
+        let is_trigger = objects::is_trigger_branch(o.id.unwrap_or(0));
         if is_trigger { b.next_object_id += 1; ranges.push((0, 0)); continue; }
         let r = b.spawn(o);
         ranges.push((r.start, r.end));
@@ -603,7 +705,7 @@ pub unsafe extern "C" fn wd_visual_tints(ptr: *const u8, len: usize) -> usize {
     let mut rng = || { let mut g = SPRITE_RNG.lock().unwrap(); let s = g.get_or_insert(12345); *s = s.wrapping_mul(1664525).wrapping_add(1013904223); *s as f64 / 4294967296.0 };
     let mut b = visual::Builder::new(atlases, &mut rng);
     for o in &objects {
-        if matches!(objects::object_from_id(o.id.unwrap_or(0)), Some(d) if d.ty == Some("trigger")) { b.next_object_id += 1; continue; }
+        if objects::is_trigger_branch(o.id.unwrap_or(0)) { b.next_object_id += 1; continue; }
         b.spawn(o);
     }
     let cm = CM.lock().unwrap();
@@ -706,6 +808,13 @@ static LDM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(f
 const LDM_OBJECTS: [i64; 37] = [503, 505, 504, 1888, 1887, 1012, 1013, 1011, 1886, 1762, 1763, 1761, 1269, 1760, 1270, 1271, 1274, 1272, 1273, 1764, 1765, 1766, 1767, 1769, 1292, 1758, 1291, 1293, 1759, 1051, 1058, 1060, 1752, 1050, 1052, 1059, 1061];
 #[no_mangle]
 pub extern "C" fn wd_set_ldm(v: u32) { LDM.store(v != 0, std::sync::atomic::Ordering::Relaxed); if let Some(g) = GAME.lock().unwrap().as_mut() { g.ldm = v != 0; } }
+static VIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(7);
+#[no_mangle]
+pub extern "C" fn wd_set_view_opts(glow: u32, portal: u32, orb: u32) {
+    let v = (glow != 0) as u32 | ((portal != 0) as u32) << 1 | ((orb != 0) as u32) << 2;
+    let old = VIEW.swap(v, std::sync::atomic::Ordering::Relaxed);
+    if let Some(g) = GAME.lock().unwrap().as_mut() { g.set_view_opts(v, (old ^ v) & 1 != 0); }
+}
 fn attach_level_sprites(level: &level::Level, g: &mut game::Game, official: u32) { attach_level_sprites_ed(level, g, official, false) }
 
 fn attach_level_sprites_ed(level: &level::Level, g: &mut game::Game, official: u32, editor: bool) {
@@ -717,6 +826,8 @@ fn attach_level_sprites_ed(level: &level::Level, g: &mut game::Game, official: u
     b.pad_emitters = true;
     let ldm = LDM.load(std::sync::atomic::Ordering::Relaxed);
     b.ldm = ldm; g.ldm = ldm;
+    let view = VIEW.load(std::sync::atomic::Ordering::Relaxed);
+    b.show_glow = view & 1 != 0; b.portal_guide = view & 2 != 0; b.orb_guide = view & 4 != 0;
     b.channel_blending = g.settings.channel_blending.clone();
     b.legacy_color_level = g.settings.legacy_color_level;
     b.secret_done = g.coins.secret_done.clone();
@@ -726,7 +837,7 @@ fn attach_level_sprites_ed(level: &level::Level, g: &mut game::Game, official: u
     for o in &objects {
         // level.js `ldm_object`: Low Detail Mode leaves these decorations out
         if ldm && LDM_OBJECTS.contains(&(o.id.unwrap_or(0))) { let n = b.sprites.len() as u32; obj_ranges.push((n, n)); continue; }
-        let is_trigger = matches!(objects::object_from_id(o.id.unwrap_or(0)), Some(d) if d.ty == Some("trigger"));
+        let is_trigger = objects::is_trigger_branch(o.id.unwrap_or(0));
         if is_trigger {
             let linked = b.next_object_id;
             b.next_object_id += 1;
@@ -749,7 +860,7 @@ fn attach_level_sprites_ed(level: &level::Level, g: &mut game::Game, official: u
     }
     let (sprites, groups, channels, emitters, lists) = (std::mem::take(&mut b.sprites), std::mem::take(&mut b.group_sprites), std::mem::take(&mut b.color_channel_sprites), std::mem::take(&mut b.emitters), std::mem::take(&mut b.lists));
     let mut anim_names: std::collections::BTreeMap<usize, Vec<Option<(String, String)>>> = Default::default();
-    for &si in &lists.animated {
+    for &si in lists.animated.iter().chain(lists.trig_anim.iter()) {
         if let Some(visual::Val::List(names)) = sprites[si].props.get("_animFrames") {
             anim_names.insert(si, names.iter().map(|n| atlases.find(n).map(|(a, _)| (a.to_string(), n.clone()))).collect());
         }
@@ -760,7 +871,15 @@ fn attach_level_sprites_ed(level: &level::Level, g: &mut game::Game, official: u
     for (bi, bst) in beasts.iter().enumerate() { for (_, si) in &bst.parts { g.beasts.of_sprite.insert(*si, bi); } }
     g.beasts.list = beasts;
     g.attach_sprites(sprites, groups, invisible, channels, emitters, lists, anim_names);
-    g.fx.obj_ranges = obj_ranges;
+    g.fx.obj_ranges = obj_ranges.clone();
+    g.set_view_opts(view, false);
+    if !editor {
+        for (i, o) in objects.iter().enumerate() {
+            if o.id.unwrap_or(0) != 2065 { continue; }
+            let (a, b) = obj_ranges[i];
+            if a < b && (a as usize) < g.fx.sprites.len() { g.register_particle_object(a as usize, o); }
+        }
+    }
     // both looks of every secret/user coin (a finished level swaps them)
     let mut coin_names = Vec::new();
     for &si in &g.fx.lists.coins.clone() {
@@ -778,7 +897,7 @@ fn attach_level_sprites_ed(level: &level::Level, g: &mut game::Game, official: u
 #[no_mangle]
 pub extern "C" fn wd_fx_sprites() -> usize {
     out_str(with_game(|g| {
-        let rows: Vec<String> = g.fx.sprites.iter().enumerate().map(|(i, s)| format!("[{},{},{},{},{},{},{},{},{},{},{}]", json::num(s.x), json::num(s.y), json::num(s.rotation), json::num(s.scale_x), json::num(s.scale_y), json::num(s.alpha), s.visible, s.active, s.tint.map_or("null".to_string(), json::num), s.blend, g.fx.sprite_frame[i])).collect();
+        let rows: Vec<String> = g.fx.sprites.iter().enumerate().map(|(i, s)| format!("[{},{},{},{},{},{},{},{},{},{},{}]", json::num(s.x), json::num(s.y), json::num(s.rotation), json::num(s.scale_x), json::num(s.scale_y), json::num(s.alpha), s.visible && !s.flag("_hide135"), s.active, s.tint.map_or("null".to_string(), json::num), s.blend, g.fx.sprite_frame[i])).collect();
         format!("[{}]", rows.join(","))
     }))
 }
@@ -985,6 +1104,10 @@ pub extern "C" fn wd_ui_page() -> usize { with_ui(|u| u.page) }
 pub extern "C" fn wd_ui_hud() { with_ui(|u| u.build_hud()); }
 #[no_mangle]
 pub extern "C" fn wd_ui_apply_hud() { with_ui(|u| u.apply_hud_options()); }
+#[no_mangle]
+pub extern "C" fn wd_ui_start_pos(index: f64, total: f64, on: u32, opacity: f64) { with_ui(|u| u.set_start_pos_gui(index, total, on != 0, opacity)); }
+#[no_mangle]
+pub extern "C" fn wd_ui_over_start_pos(x: f64, y: f64) -> u32 { with_ui(|u| u.over_start_pos_gui(x, y) as u32) }
 #[no_mangle]
 pub extern "C" fn wd_ui_hud_update(percent: f64) { with_ui(|u| u.set_percent(percent)); }
 #[no_mangle]

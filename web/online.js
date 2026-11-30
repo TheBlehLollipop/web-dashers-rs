@@ -5,15 +5,75 @@
   const E = window.WD_EVENTS, SECRET = "Wmfd2893gb7";
   // The proxy of the Geometry Dash web port (its Cloudflare Worker, see "Geometry Dash Webport/server/cloudflare-worker.js"): GET or POST
   // `<worker>/?url=<target>` is fetched server side and handed back with CORS headers. It only lets boomlings.com, the GD CDN and Newgrounds through.
-  const PROXY = "https://gd-proxy.theblehlollipop.workers.dev/?url=";
   const GD = "https://www.boomlings.com/database/";
+  const viaQuery = (base) => (url) => base + url;
+  const viaPath = (base) => (url) => url.startsWith(GD) ? base + url.slice(GD.length) : null;
+  const PROXIES = [
+    window.WD_PROXY && viaQuery(window.WD_PROXY),
+    viaQuery("https://gd-proxy.theblehlollipop.workers.dev/?url="),
+    viaPath("https://cold-grass-d871.gn-math-business.workers.dev/"),
+    viaPath("https://webd.ktrio839.workers.dev/"),
+    viaPath("https://webdashers.webdashersdevelopement.workers.dev/"),
+    viaPath("https://gd-proxy.webdashers.workers.dev/"),
+  ].filter(Boolean);
+  let activeProxy = 0;
+  const viaProxies = async (url, opts) => {
+    let last = new Error("no proxy");
+    for (let n = 0; n < PROXIES.length; n++) {
+      const k = (activeProxy + n) % PROXIES.length, target = PROXIES[k](url);
+      if (!target) continue;
+      try {
+        const r = await fetch(target, opts);
+        if (r.ok || (r.status < 500 && r.status !== 429 && r.status !== 403)) { if (url.startsWith(GD)) activeProxy = k; return r; }
+        last = new Error("HTTP " + r.status);
+      } catch (e) { last = e; if (opts && opts.signal && opts.signal.aborted) throw e; }
+    }
+    throw last;
+  };
   for (const [n, f] of [["GJ_button02", "GJ_button_02"], ["loadingCircle", "loadingCircle"], ["GJ_square01", "GJ_square01"], ["GJ_square02", "GJ_square02"], ["GJ_square04", "GJ_square04"], ["GJ_square05", "GJ_square05"]]) window.WD_ASSETS.push([n, `../ref/assets/sprites/${f}.png`]);
 
+  const TTL = { "getGJLevels21.php": 5 * 60e3, "downloadGJLevel22.php": 24 * 3600e3, "getGJSongInfo.php": 7 * 24 * 3600e3, "getGJDailyLevel.php": 30 * 60e3 };
+  const SPECIAL_TTL = 30 * 60e3;
+  const CACHE_KEY = "wd_online_cache", mem = new Map(), inflight = new Map();
+  const diskLoad = () => { try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"); } catch (e) { return {}; } };
+  const diskSave = (k, v) => {
+    if (v.length > 200000) return;
+    try {
+      const d = diskLoad(), now = Date.now();
+      for (const [key, e] of Object.entries(d)) if (e.exp < now) delete d[key];
+      d[k] = { t: v, exp: now + ttlOf(k) };
+      const keys = Object.keys(d).sort((a, b) => d[a].exp - d[b].exp);
+      while (keys.length > 60) delete d[keys.shift()];
+      localStorage.setItem(CACHE_KEY, JSON.stringify(d));
+    } catch (e) { try { localStorage.removeItem(CACHE_KEY); } catch (e2) {} }
+  };
+  const ttlOf = (k) => { const path = k.split("?")[0]; let t = TTL[path] || 60e3; if (/levelID=-\d|type=2[123]/.test(k)) t = Math.min(t, SPECIAL_TTL); return t; };
+  const cached = (k) => {
+    const now = Date.now(), m = mem.get(k);
+    if (m && m.exp > now) return m.t;
+    const d = diskLoad()[k];
+    if (d && d.exp > now) { mem.set(k, d); return d.t; }
+    return null;
+  };
+  let cooldownUntil = 0, bypass = false;
+  const post = (path, body) => {
+    const k = path + "?" + body.replace(/(^|&)secret=[^&]*/, "");
+    const hit = bypass ? null : cached(k);
+    if (hit !== null) return Promise.resolve(hit);
+    if (inflight.has(k)) return inflight.get(k);
+    if (Date.now() < cooldownUntil) return Promise.reject(new Error("rate limited, try again in a bit"));
+    const pr = rawPost(path, body).then((t) => {
+      if (t && t !== "-1" && !/^error code/i.test(t)) { const e = { t, exp: Date.now() + ttlOf(k) }; mem.set(k, e); diskSave(k, t); }
+      return t;
+    }, (err) => { if (/HTTP 429|HTTP 1015|HTTP 503/.test(String(err))) cooldownUntil = Date.now() + 30e3; throw err; }).finally(() => inflight.delete(k));
+    inflight.set(k, pr);
+    return pr;
+  };
   // one form POST to a GD server page through the proxy
-  const post = async (path, body) => {
+  const rawPost = async (path, body) => {
     const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 15000);
     try {
-      const r = await fetch(PROXY + GD + path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body, signal: ctrl.signal });
+      const r = await viaProxies(GD + path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body, signal: ctrl.signal });
       if (!r.ok) throw new Error("HTTP " + r.status);
       return await r.text();
     } finally { clearTimeout(timer); }
@@ -68,7 +128,7 @@
     const m = kv(raw.split("#")[0], ":"), c = (m["35"] || "").trim(), custom = c && c !== "0";
     let author = "Unknown", song = custom ? "Song #" + c : officialName(parseInt(m["12"]) || 0);
     for (const seg of raw.split("#").slice(1)) { const pm = /^\d+:([^:#|]+):\d+$/.exec(seg); if (pm) { author = pm[1]; break; } }
-    try { const r = await fetch(`https://gdbrowser.com/api/level/${m["1"] || id}`); if (r.ok) { const j = await r.json(); if (j.author) author = j.author; if (j.songName) song = j.songName; } } catch (e) {}
+    if (author === "Unknown" || custom) { try { const r = await fetch(`https://gdbrowser.com/api/level/${m["1"] || id}`); if (r.ok) { const j = await r.json(); if (j.author) author = j.author; if (j.songName) song = j.songName; } } catch (e) {} }
     return toLevel(m, author, song);
   };
 
@@ -95,7 +155,9 @@
       results(wd, r.levels, r.total, r.offset, r.count);
     } catch (e) { fail(wd, e); }
   };
-  for (const ev of ["OnSearch", "OnFeatured", "OnSaved", "OnPage", "OnPrev", "OnNext", "OnRefresh"]) E[`Pop("${ev}", 0)`] = (e, wd) => load(wd);
+  let lastRefresh = 0;
+  for (const ev of ["OnSearch", "OnFeatured", "OnSaved", "OnPage", "OnPrev", "OnNext"]) E[`Pop("${ev}", 0)`] = (e, wd) => load(wd);
+  E['Pop("OnRefresh", 0)'] = async (e, wd) => { const now = Date.now(); bypass = now - lastRefresh > 10e3; if (bypass) lastRefresh = now; try { await load(wd); } finally { bypass = false; } };
   for (const t of [1, 2, 3, 4, 7, 11]) E[`Pop("OnQuick", ${t})`] = (e, wd) => load(wd);
 
   // daily / weekly / event (`_fetchSpecialLevel`)
@@ -135,11 +197,13 @@
   // the real song name and artist of a custom song (`getGJSongInfo.php`), shown in the play menu's song box
   const songInfo = async (wd, l) => {
     if (!l || !l.customSong || l.customSong === "0") return;
+    if (l.songName && !/^Song #/.test(l.songName) && l.songArtist) { send2(wd, "wd_on_song", l.songName, l.songArtist); return; }
     try {
       const t = await post("getGJSongInfo.php", `songID=${l.customSong}&secret=${SECRET}`);
       if (!t || t === "-1") return;
       const m = kv(t, "~|~");
-      send2(wd, "wd_on_song", (m["2"] || "").trim(), (m["4"] || "Unknown").trim());
+      l.songArtist = (m["4"] || "Unknown").trim();
+      send2(wd, "wd_on_song", (m["2"] || "").trim(), l.songArtist);
     } catch (e) { console.warn("song info", e); }
   };
   const send2 = (wd, fn, a, b) => { const [p, l] = wd.put(a), [q, m] = wd.put(b); wd.w[fn](p, l, q, m); };
@@ -184,13 +248,17 @@
   const songGet = async (id) => { try { const db = await songDb(); return await new Promise((res) => { const q = db.transaction("songs").objectStore("songs").get(String(id)); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } };
   const songPut = async (id, buf) => { try { const db = await songDb(); db.transaction("songs", "readwrite").objectStore("songs").put(buf, String(id)); } catch (e) {} };
 
+  const songUrl = async (custom) => {
+    if (Number(custom) >= 10000000) return `https://geometrydashfiles.b-cdn.net/music/${custom}.ogg`;
+    const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`);
+    return decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]);
+  };
   // a custom song by its Newgrounds id: from the IndexedDB copy, else downloaded through the proxy
   window.__songById = async (custom) => {
     let songData = await songGet(custom);
     if (!songData) {
-      const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`);
-      const url = decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]);
-      if (url) { const r = await fetch(PROXY + url); if (r.ok) { songData = await r.arrayBuffer(); songPut(custom, songData.slice(0)); } }
+      const url = await songUrl(custom);
+      if (url) { const r = await viaProxies(url); if (r.ok) { songData = await r.arrayBuffer(); songPut(custom, songData.slice(0)); } }
     }
     return songData;
   };
@@ -213,9 +281,8 @@
         if (custom && custom !== "0") {
           songData = await songGet(custom);
           if (!songData) {
-            const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`);
-            const url = decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]);
-            if (url) { const r = await fetch(PROXY + url); if (r.ok) { songData = await r.arrayBuffer(); songPut(custom, songData.slice(0)); } }
+            const url = await songUrl(custom);
+            if (url) { const r = await viaProxies(url); if (r.ok) { songData = await r.arrayBuffer(); songPut(custom, songData.slice(0)); } }
           }
         } else { const e = allLevels()[official]; if (e) { const r = await fetch(`../ref/assets/music/${e[4] || String(e[1]).replaceAll(" ", "")}.mp3`); if (r.ok) songData = await r.arrayBuffer(); } }
       } catch (e) { console.warn("song", e); }

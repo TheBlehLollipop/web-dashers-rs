@@ -28,6 +28,8 @@ pub struct Fx {
     pub invisible: Vec<InvisibleEntry>,
     pub active_invisible: Vec<usize>,
     pub alpha_force: bool,
+    pub alpha_pending: Vec<usize>,
+    pub color_pending: Vec<usize>,
     /// identity of the `_groupOpacity` object last applied (0 = never)
     pub alpha_applied_gen: u64,
     pub opacity_gen: u64,
@@ -98,6 +100,10 @@ pub struct Fx {
     pub coin_tweens: Vec<crate::coins::CoinTween>,
     /// (coin sprite, collected) -> the animation frames of that look
     pub coin_frames: BTreeMap<(usize, bool), Vec<Option<u32>>>,
+    pub gradients: BTreeMap<i64, crate::level_gradients::Gradient>,
+    pub gradient_quads: Vec<crate::level_gradients::GradientQuad>,
+    pub particle_draws: Vec<crate::level_particles::ParticleDraw>,
+    pub particle_frames: Vec<(String, String)>,
 }
 
 pub fn section_index(world_x: f64) -> u64 { (or0(world_x) / 400.0).floor().max(0.0) as u64 }
@@ -200,6 +206,15 @@ impl Game {
         fx.alpha_applied_glow = None;
     }
 
+    pub fn set_view_opts(&mut self, v: u32, glow_changed: bool) {
+        self.fx.portal_guide = v & 2 != 0;
+        self.fx.orb_guide = v & 4 != 0;
+        if glow_changed && !self.fx.editor_mode {
+            let vis = v & 1 != 0 && !self.ldm;
+            for s in self.fx.sprites.iter_mut() { if s.flag("_eeIsGlowSprite") { s.visible = vis; } }
+        }
+    }
+
     fn guide_hidden(&self, si: usize) -> bool {
         let s = &self.fx.sprites[si];
         (s.flag("_eePortalGuide") && !self.fx.portal_guide) || (s.flag("_eeOrbGuide") && !self.fx.orb_guide) || s.flag("_beastStaticHidden")
@@ -227,19 +242,22 @@ impl Game {
         let by = if base_u > 0.0 { base_u } else { s.num("_eeObjScaleY").unwrap_or(1.0) };
         let pulse = match s.num("_eePulseMult") { Some(p) if p != 0.0 && !p.is_nan() => p, _ => 1.0 };
         s.set_num("_eeEffectMult", mult);
-        let (tx, ty) = (bx * mult * pulse, by * mult * pulse);
+        let (gx, gy) = (s.num("_eeGroupScaleX").unwrap_or(1.0), s.num("_eeGroupScaleY").unwrap_or(1.0));
+        let (tx, ty) = (bx * mult * pulse * gx, by * mult * pulse * gy);
         if s.scale_x != tx || s.scale_y != ty { s.scale_x = tx; s.scale_y = ty; }
     }
 
     /// `sprite.setVisible(isVisible); sprite.active = isVisible` after a toggle
     pub(crate) fn sprite_toggle_group(&mut self, tg: i64) {
-        self.fx.alpha_force = true;
-        self.fx.color_dirty = true;
         if self.fx.sprites.is_empty() { return; }
         let list = match self.trig.group_anchors.get(&tg) { Some(l) => l.clone(), None => return };
         for si in list {
             let hidden_guide = self.guide_hidden(si);
             let vis = !hidden_guide && self.trig.anchors[si].toggled.is_empty();
+            if vis && !self.fx.sprites[si].active {
+                if !self.fx.color_pending.contains(&si) { self.fx.color_pending.push(si); }
+                if !self.fx.alpha_pending.contains(&si) { self.fx.alpha_pending.push(si); }
+            }
             let s = &mut self.fx.sprites[si];
             s.visible = vis;
             s.active = vis;
@@ -260,6 +278,7 @@ impl Game {
     /// `_applyGroupedSpriteTransform`
     pub(crate) fn apply_sprite_transform(&mut self, si: usize) {
         if !self.fx.sprites[si].active { return; }
+        self.fx.sprites[si].set_flag("_eeXformDirty", false);
         let ids = std::mem::take(&mut self.fx.ids[si]); // put back below: no copy per sprite per frame
         let (initial_x, initial_y, init_rot, vis_x0, vis_y0, beast) = {
             let s = &self.fx.sprites[si];
@@ -284,6 +303,24 @@ impl Game {
                 let (c, s) = (crate::jsmath::cos(rd.total_rad), crate::jsmath::sin(rd.total_rad));
                 fx_ = cx + dx * c - dy * s;
                 fy = cy + dx * s + dy * c;
+            }
+        }
+        if self.trig.gen.has_group_scales {
+            let (mut gsx, mut gsy) = (1.0, 1.0);
+            for g in &ids {
+                let Some(st) = self.trig.gen.group_scales.get(g).cloned() else { continue };
+                if st.center > 0 {
+                    let (cx, cy) = self.center_cached(st.center);
+                    fx_ = cx + (fx_ - cx) * st.sx;
+                    fy = cy + (fy - cy) * st.sy;
+                }
+                if !st.only_move { gsx *= st.sx; gsy *= st.sy; }
+            }
+            let s = &mut self.fx.sprites[si];
+            if s.num("_eeGroupScaleX").unwrap_or(1.0) != gsx || s.num("_eeGroupScaleY").unwrap_or(1.0) != gsy {
+                s.set_num("_eeGroupScaleX", gsx);
+                s.set_num("_eeGroupScaleY", gsy);
+                if !beast { let m = s.num("_eeEffectMult").unwrap_or(1.0); self.set_effect_scale(si, m); }
             }
         }
         self.fx.ids[si] = ids;
@@ -322,7 +359,7 @@ impl Game {
         if !list.contains(&si) { list.push(si); }
         self.fx.sprites[si].set_num("_eeSectionIndex", next as f64);
         if let Some(k) = self.fx.hide_key.get_mut(si) { if *k != -2 { *k = next as i64; } }
-        self.fx.color_dirty = true;
+        if !self.fx.color_pending.contains(&si) { self.fx.color_pending.push(si); }
         // `_placeFlatSprite` puts a sprite of a hidden section into that section's (new) container
         if self.fx.sprites[si].num("_eeLayer") != Some(2.0) {
             let shown = self.fx.vis_min >= 0 && next as i64 >= self.fx.vis_min && next as i64 <= self.fx.vis_max;
@@ -338,7 +375,11 @@ impl Game {
         for g in groups {
             if let Some(list) = self.trig.group_anchors.get(g) { for &si in list { if seen.insert(si) { order.push(si); } } }
         }
-        for si in order { self.apply_sprite_transform(si); }
+        let lazy = !self.ldm && self.fx.vis_min >= 0;
+        for si in order {
+            if lazy && self.skip_far_sprite_transform(si) { continue; }
+            self.apply_sprite_transform(si);
+        }
     }
 
     /// the sprite half of `resetMoveTriggers`
@@ -356,6 +397,16 @@ impl Game {
             s.y = by + s.num("_eeVisOffY").unwrap_or(0.0);
             s.set_num("_eeWorldX", bx); s.set_num("_eeBaseY", by);
             self.refresh_sprite_section(si);
+        }
+    }
+
+    pub(crate) fn sprite_reset_group_scales(&mut self) {
+        for si in 0..self.fx.sprites.len() {
+            let s = &mut self.fx.sprites[si];
+            if s.num("_eeGroupScaleX").is_none() && s.num("_eeGroupScaleY").is_none() { continue; }
+            s.set_num("_eeGroupScaleX", 1.0);
+            s.set_num("_eeGroupScaleY", 1.0);
+            if !s.flag("_beastManaged") { let m = s.num("_eeEffectMult").unwrap_or(1.0); self.set_effect_scale(si, m); }
         }
     }
 
@@ -386,21 +437,112 @@ impl Game {
         self.cull_emitters(camera_x);
         if self.fx.container_len == 0 { return; }
         let last = (self.fx.container_len - 1) as f64;
-        let lo = 0f64.max(((camera_x - 200.0) / 400.0).floor());
-        let hi = last.min(((camera_x + self.screen_width + 200.0) / 400.0).floor());
-        self.fx.vis_min = lo as i64;
-        self.fx.vis_max = hi as i64;
+        let pad = self.view_pad();
+        let cam = camera_x - pad;
+        let view_w = self.screen_width + 2.0 * pad;
+        let lo = 0f64.max(((cam - 200.0) / 400.0).floor());
+        let hi = last.min(((cam + view_w + 200.0) / 400.0).floor());
+        let (old_lo, old_hi) = (self.fx.vis_min, self.fx.vis_max);
+        let (mut lo, mut hi) = (lo as i64, hi as i64);
+        if !self.trig.gen.link_visible.is_empty() {
+            let (min_sec, max_sec) = (lo, hi);
+            for gid in self.trig.gen.link_visible.clone() {
+                let Some(list) = self.fx.group_sprites.get(&gid) else { continue };
+                let (mut glo, mut ghi, mut vis) = (i64::MAX, i64::MIN, false);
+                for &o in list {
+                    let t = &self.fx.sprites[o];
+                    let wx = t.num("_eeWorldX").or_else(|| t.num("_origWorldX")).unwrap_or(t.x);
+                    if !wx.is_finite() { continue; }
+                    let sec = (wx / 400.0).floor() as i64;
+                    glo = glo.min(sec); ghi = ghi.max(sec);
+                    if sec >= min_sec && sec <= max_sec { vis = true; }
+                }
+                if !vis || ghi < glo { continue; }
+                lo = lo.min(glo); hi = hi.max(ghi);
+            }
+            lo = lo.max(0); hi = hi.min(last as i64);
+        }
+        let mut shown: Vec<i64> = Vec::new();
+        if old_lo < 0 {
+            shown.extend(lo..=hi);
+        } else if lo != old_lo || hi != old_hi {
+            if lo < old_lo { shown.extend(lo..=(old_lo - 1).min(hi)); }
+            if hi > old_hi { shown.extend((old_hi + 1).max(lo)..=hi); }
+        }
+        self.fx.vis_min = lo;
+        self.fx.vis_max = hi;
+        for sec in shown { self.apply_stale_section(sec); }
+    }
+
+    fn apply_stale_section(&mut self, sec: i64) {
+        if sec < 0 { return; }
+        let Some(list) = self.fx.sections.get(&(sec as u64)) else { return };
+        let stale: Vec<usize> = list.iter().copied().filter(|&si| self.fx.sprites[si].flag("_eeXformDirty")).collect();
+        for si in stale { self.apply_sprite_transform(si); }
+    }
+
+    fn skip_far_sprite_transform(&mut self, si: usize) -> bool {
+        let (lo, hi) = (self.fx.vis_min - 1, self.fx.vis_max + 1);
+        let (x0, y0, cur) = {
+            let s = &self.fx.sprites[si];
+            if !s.active || s.flag("_beastManaged") || s.num("_coinWorldX").is_some() { return false; }
+            let cur = match s.num("_eeSectionIndex") { Some(c) if c.is_finite() && c.fract() == 0.0 => c as i64, _ => return false };
+            if cur >= lo && cur <= hi { return false; }
+            (s.num("_eeInitialWorldX").or_else(|| s.num("_origWorldX")).unwrap_or(s.x), s.num("_eeInitialBaseY").or_else(|| s.num("_origBaseY")).unwrap_or(s.y), cur)
+        };
+        let ids = self.fx.ids[si].clone();
+        let (mut x, mut y) = (x0, y0);
+        for g in &ids { if let Some(off) = self.trig.offsets.get(g) { x += or0(off.0); y += or0(off.1); } }
+        for g in &ids {
+            let Some(rd) = self.trig.rotations.get(g).cloned() else { continue };
+            if rd.total_rad == 0.0 || !(rd.center > 0) { continue; }
+            let (cx, cy) = self.center_cached(rd.center);
+            let (dx, dy) = (x - cx, y - cy);
+            let (c, sn) = (crate::jsmath::cos(rd.total_rad), crate::jsmath::sin(rd.total_rad));
+            x = cx + dx * c - dy * sn;
+            y = cy + dx * sn + dy * c;
+        }
+        if self.trig.gen.has_group_scales {
+            for g in &ids {
+                let Some(st) = self.trig.gen.group_scales.get(g).cloned() else { continue };
+                if !(st.center > 0) { continue; }
+                let (cx, cy) = self.center_cached(st.center);
+                x = cx + (x - cx) * st.sx;
+                y = cy + (y - cy) * st.sy;
+            }
+        }
+        let sec = section_index(x) as i64;
+        if sec >= lo && sec <= hi { return false; }
+        let s = &mut self.fx.sprites[si];
+        s.set_flag("_eeXformDirty", true);
+        s.set_num("_eeWorldX", x);
+        s.set_num("_eeBaseY", y);
+        if sec != cur { self.refresh_sprite_section(si); }
+        true
     }
 
     /// `_cullEmitters`
     fn cull_emitters(&mut self, camera_x: f64) {
-        let (min_x, max_x) = (camera_x - 400.0, camera_x + self.screen_width + 400.0);
+        let pad = self.view_pad();
+        let (min_x, max_x) = (camera_x - pad - 400.0, camera_x + self.screen_width + pad + 400.0);
         for k in 0..self.fx.emitters.len() {
             let si = self.fx.emitters[k];
             let toggled_off = !self.trig.anchors[si].toggled.is_empty();
-            let s = &mut self.fx.sprites[si];
+            let s = &self.fx.sprites[si];
             let x = s.num("_eeWorldX").unwrap_or(s.x);
-            let want = !toggled_off && x >= min_x && x <= max_x;
+            let mut want = !toggled_off && x >= min_x && x <= max_x;
+            if !want && !toggled_off {
+                let lv = &self.trig.gen.link_visible;
+                let groups: Vec<i64> = match s.props.get("_eeGroups") { Some(Val::Arr(a)) => a.iter().map(|g| *g as i64).collect(), _ => Vec::new() };
+                if groups.iter().any(|g| lv.contains(g)) {
+                    want = groups.iter().filter(|g| lv.contains(g)).any(|g| self.fx.group_sprites.get(g).map_or(false, |l| l.iter().any(|&o| {
+                        let t = &self.fx.sprites[o];
+                        let wx = t.num("_eeWorldX").or_else(|| t.num("_origWorldX")).unwrap_or(t.x);
+                        wx.is_finite() && wx >= min_x - 400.0 && wx <= max_x + 400.0
+                    })));
+                }
+            }
+            let s = &mut self.fx.sprites[si];
             if s.active != want { s.active = want; }
         }
     }
@@ -447,6 +589,7 @@ impl Game {
         if self.fx.color_applied != Some((self.fx.vis_min, self.fx.vis_max)) { dirty = true; }
         let mut full = dirty;
         self.fx.color_changed.clear();
+        if !self.fx.color_pending.is_empty() { dirty = true; }
         let watch = self.fx.watch.clone();
         for ch in watch {
             let hex = self.cm.get_hex(ch);
@@ -466,12 +609,12 @@ impl Game {
         (dirty, full)
     }
 
-    fn tint_sprite(&mut self, si: usize) {
+    fn tint_sprite(&mut self, si: usize, hex_cache: &mut BTreeMap<i64, f64>) {
         if !self.fx.sprites[si].active { return; }
         if self.sprite_hidden(si) { return; }
         let chans = self.fx.tint_channels[si].clone();
         for ch in chans {
-            let hex = self.cm.get_hex(ch);
+            let hex = match hex_cache.get(&ch) { Some(&h) => h, None => { let h = self.cm.get_hex(ch); hex_cache.insert(ch, h); h } };
             if let Some(t) = self.fx.sprites[si].channel_tint(ch, hex, &self.cm) { self.fx.sprites[si].tint = Some(t); }
         }
         self.apply_channel_alpha(si);
@@ -480,23 +623,38 @@ impl Game {
     /// `applyColorChannels(cm, onlyVisible = true)` (`_applyVisibleColorChannels`, with its dirty/partial-update cache)
     pub fn apply_color_channels(&mut self) {
         let (lo, hi) = (self.fx.vis_min, self.fx.vis_max);
-        if lo < 0 || hi < lo { return; }
+        if lo < 0 || hi < lo {
+            let chans: Vec<(i64, Vec<usize>)> = self.fx.channel_sprites.iter().map(|(k, v)| (*k, v.clone())).collect();
+            for (ch, list) in chans {
+                if list.is_empty() { continue; }
+                let hex = self.cm.get_hex(ch);
+                for si in list {
+                    if !self.fx.sprites[si].active || self.sprite_hidden(si) { continue; }
+                    if let Some(t) = self.fx.sprites[si].channel_tint(ch, hex, &self.cm) { self.fx.sprites[si].tint = Some(t); }
+                    self.apply_channel_alpha(si);
+                }
+            }
+            return;
+        }
         self.ensure_color_index();
         let (dirty, full) = self.colors_need_apply();
         if !dirty { return; }
         self.fx.color_dirty = false;
         self.fx.color_frames_since = 0;
         self.fx.color_applied = Some((lo, hi));
+        let mut hex_cache: BTreeMap<i64, f64> = BTreeMap::new();
         if !full {
             let by = self.fx.visible_by_channel.clone().unwrap_or_default();
             let changed = self.fx.color_changed.clone();
             let mut done = std::collections::BTreeSet::new();
             for ch in changed {
                 let Some(list) = by.get(&ch) else { continue };
-                for &si in list { if done.insert(si) { self.tint_sprite(si); } }
+                for &si in list { if done.insert(si) { self.tint_sprite(si, &mut hex_cache); } }
             }
+            for si in std::mem::take(&mut self.fx.color_pending) { if !done.contains(&si) { self.tint_sprite(si, &mut hex_cache); } }
             return;
         }
+        self.fx.color_pending.clear();
         let mut by: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
         for sec in lo..=hi {
             let list = match self.fx.sections.get(&(sec as u64)) { Some(l) => l.clone(), None => continue };
@@ -504,7 +662,7 @@ impl Game {
                 if self.fx.tint_channels[si].is_empty() || !self.fx.sprites[si].active { continue; }
                 for &ch in &self.fx.tint_channels[si] { by.entry(ch).or_default().push(si); }
                 if let Some(c) = self.fx.sprites[si].num("_SawColor") { by.entry(c as i64).or_default().push(si); }
-                self.tint_sprite(si);
+                self.tint_sprite(si, &mut hex_cache);
             }
         }
         self.fx.visible_by_channel = Some(by);
@@ -513,13 +671,15 @@ impl Game {
     /// the sprite half of `stepPulseTriggers`: the tint of every sprite in a pulsed group (or its restoration)
     pub(crate) fn apply_pulse_ops(&mut self) {
         let ops = self.trig.group_ops.clone();
-        if !ops.is_empty() { self.fx.color_dirty = true; }
+        for (gid, _) in ops.iter() {
+            if let Some(list) = self.fx.group_sprites.get(gid) { for &si in list { if !self.fx.color_pending.contains(&si) { self.fx.color_pending.push(si); } } }
+        }
         let mut base_by_channel: BTreeMap<i64, crate::colors::Rgb> = BTreeMap::new();
         for (gid, op) in ops {
             let list = match self.fx.group_sprites.get(&gid) { Some(l) => l.clone(), None => continue };
             for si in list {
                 let s = &self.fx.sprites[si];
-                if !s.active || s.flag("_cantColor") || s.flag("_isEmitter") { continue; }
+                if !s.active || s.flag("_cantColor") || s.frame == "__pad_emitter__" { continue; }
                 let ch = s.num("_eeColorChannel").filter(|c| *c != 0.0 && !c.is_nan()).map(|c| c as i64);
                 match op {
                     None => {
@@ -578,30 +738,56 @@ impl Game {
         for si in list {
             let s = &mut self.fx.sprites[si];
             s.set_flag("_eeChannelAdditive", on);
-            s.blend = if on { 1 } else { s.num("_eeBaseBlend").unwrap_or(0.0) as i32 };
+            s.blend = if on { crate::visual::SADD } else { s.num("_eeBaseBlend").unwrap_or(0.0) as i32 };
         }
     }
 
     // ---- alpha (group opacity) ----
     /// the sprite half of `stepAlphaTriggers`, run after the tweens advanced
-    pub fn apply_alpha(&mut self, changed_by_tween: bool) {
-        let mut changed = self.fx.alpha_force || self.fx.alpha_applied_gen != self.fx.opacity_gen || changed_by_tween;
+    fn top_opacity(&self, si: usize, fallback: Option<f64>) -> Option<f64> {
+        let mut op = fallback;
+        let mut last = f64::NEG_INFINITY;
+        for &g in &self.fx.ids[si] {
+            if let Some(&v) = self.trig.group_opacity.get(&g) {
+                if (g as f64) > last { last = g as f64; op = Some(v); }
+            }
+        }
+        op
+    }
+
+    fn apply_alpha_to(&mut self, si: usize, op: f64, glow: f64) {
+        let s = &mut self.fx.sprites[si];
+        let base = s.num("_eeOrigAlpha").unwrap_or(1.0);
+        let target = base * op * (if s.flag("_eeIsGlowSprite") { glow } else { 1.0 }) * s.num("_eeApproachAlpha").unwrap_or(1.0);
+        s.set_alpha(target);
+        if let Some(e) = s.num("_padEmitter") { let e = e as usize; self.fx.sprites[e].set_alpha(target); self.fx.sprites[e].visible = target > 0.01; }
+    }
+
+    pub fn apply_alpha(&mut self, changed_groups: Vec<i64>) {
+        let mut full = self.fx.alpha_force || self.fx.alpha_applied_gen != self.fx.opacity_gen;
         let glow = self.fx.glow_multiplier;
-        if self.fx.alpha_applied_glow != Some(glow) { changed = true; }
-        if !changed { return; }
+        if self.fx.alpha_applied_glow != Some(glow) { full = true; }
+        if !full && changed_groups.is_empty() && self.fx.alpha_pending.is_empty() { return; }
         self.fx.alpha_force = false;
         self.fx.alpha_applied_gen = self.fx.opacity_gen;
         self.fx.alpha_applied_glow = Some(glow);
-        let groups: Vec<(i64, f64)> = self.trig.group_opacity.iter().filter(|(k, _)| **k > 0).map(|(k, v)| (*k, *v)).collect();
-        for (gid, op) in groups {
+        let pending = std::mem::take(&mut self.fx.alpha_pending);
+        if !full {
+            for si in pending {
+                let s = &self.fx.sprites[si];
+                if !s.active || s.flag("_eeActive") || self.fx.ids[si].is_empty() { continue; }
+                if let Some(op) = self.top_opacity(si, None) { self.apply_alpha_to(si, op, glow); }
+            }
+        }
+        let gids: Vec<i64> = if full { self.trig.group_opacity.keys().copied().filter(|k| *k > 0).collect() } else { changed_groups };
+        for gid in gids {
+            let Some(&gop) = self.trig.group_opacity.get(&gid) else { continue };
             let list = match self.fx.group_sprites.get(&gid) { Some(l) => l.clone(), None => continue };
             for si in list {
-                let s = &mut self.fx.sprites[si];
+                let s = &self.fx.sprites[si];
                 if !s.active || s.flag("_eeActive") { continue; }
-                let base = s.num("_eeOrigAlpha").unwrap_or(1.0);
-                let target = base * op * (if s.flag("_eeIsGlowSprite") { glow } else { 1.0 }) * s.num("_eeApproachAlpha").unwrap_or(1.0);
-                s.set_alpha(target);
-                if let Some(e) = s.num("_padEmitter") { let e = e as usize; self.fx.sprites[e].set_alpha(target); self.fx.sprites[e].visible = target > 0.01; }
+                let op = if !full && self.fx.ids[si].len() > 1 { self.top_opacity(si, Some(gop)).unwrap_or(gop) } else { gop };
+                self.apply_alpha_to(si, op, glow);
             }
         }
     }
@@ -655,7 +841,8 @@ impl Game {
         self.update_invisible_block_opacity();
         let (sec_w, fade, slide) = (400.0, 140.0, 200.0);
         let sw = self.screen_width;
-        let (left, right, mid) = (camera_x, camera_x + sw, camera_x + sw / 2.0);
+        let vp = self.view_pad();
+        let (left, right, mid) = (camera_x - vp, camera_x + sw + vp, camera_x + sw / 2.0);
         let first = ((left - fade) / sec_w).floor().max(0.0);
         let last = ((self.fx.sections_len as f64) - 1.0).min(((right + fade) / sec_w).floor());
         let mut sec = first;
@@ -873,7 +1060,7 @@ impl Game {
         };
         for si in cand {
             let s = &self.fx.sprites[si];
-            if !s.visible || s.alpha <= 0.0 || s.flag("_isEmitter") { continue; }
+            if !s.visible || s.alpha <= 0.0 || s.flag("_isEmitter") || s.flag("_hide135") || s.flag("_cropHidden") { continue; }
             let layer = s.num("_eeLayer").unwrap_or(1.0);
             let top = layer == 2.0;
             if !self.mirror_view(si).4 { continue; }
@@ -885,7 +1072,7 @@ impl Game {
             order.push((top as u8, self.sprite_depth(si), s.num("_eeSpawnOrder").unwrap_or(0.0), si));
         }
         order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)).then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)).then(a.3.cmp(&b.3))); // ties keep sprite order, as the stable sort over all sprites did
-        let gf = self.fx.ground_frame.clone();
+        let gf = &self.fx.ground_frame;
         let mut buf = std::mem::take(&mut self.fx.render_buf);
         buf.clear();
         buf.resize(40, 0.0);
@@ -902,6 +1089,11 @@ impl Game {
         buf[30] = self.e.player_world_x / if self.end_x_pos > 0.0 { self.end_x_pos } else { 1.0 };
         buf[31] = self.trig.shake_off.0; buf[32] = self.trig.shake_off.1;
         if self.fx.editor_mode { buf[33] = self.fx.ed_cam.2; buf[34] = self.fx.ed_cam.0; buf[35] = self.fx.ed_cam.1; }
+        else {
+            let z = self.trig.gen.zoom;
+            buf[38] = if z == 0.0 || z.is_nan() { 1.0 } else { z };
+            buf[39] = if self.trig.gen.angle.is_nan() { 0.0 } else { self.trig.gen.angle };
+        }
         buf[36] = self.mirror_progress(); buf[37] = self.p.mirrored as u8 as f64;
         buf.extend_from_slice(&gf.tile_x);
         for (top, _, _, si) in order {
@@ -910,8 +1102,33 @@ impl Game {
             let edt = if self.fx.editor_mode { self.fx.ed_tint.get(si).copied().unwrap_or(-1.0) } else { -1.0 };
             buf.extend_from_slice(&[
                 self.fx.sprite_frame[si] as f64, mx, s.y, mrot, msx, s.scale_y, if self.fx.editor_mode && self.fx.ed_dim.get(si).copied().unwrap_or(false) { malpha * 0.25 } else { malpha },
-                if edt >= 0.0 { edt } else { s.tint.unwrap_or(-1.0) }, s.blend as f64, (s.flip_x as u8 | ((s.flip_y as u8) << 1)) as f64, top as f64, 0.0,
+                if edt >= 0.0 { edt } else { s.tint.unwrap_or(-1.0) }, s.blend as f64, (s.flip_x as u8 | ((s.flip_y as u8) << 1)) as f64, top as f64, gd_layer_for_depth(s.num("_eeZDepth").unwrap_or(0.0)),
             ]);
+        }
+        // ---- gradient quads: 4 corners (r,g,b,a) + 6 vertices + blend + depth + screen flag = 31 floats each ----
+        let gcount = self.fx.gradient_quads.len();
+        buf[34] = gcount as f64;
+        for q in &self.fx.gradient_quads {
+            let c = |k: crate::level_gradients::Corner| [
+                k.r as f64, k.g as f64, k.b as f64, k.a,
+            ];
+            buf.extend_from_slice(&c(q.tl)); buf.extend_from_slice(&c(q.tr));
+            buf.extend_from_slice(&c(q.bl)); buf.extend_from_slice(&c(q.br));
+            buf.extend_from_slice(&[q.x0, q.y0, q.x1, q.y1, q.x2, q.y2, q.x3, q.y3, q.x4, q.y4, q.x5, q.y5, q.blend as f64, q.depth, q.screen as u8 as f64]);
+        }
+        // ---- particles: frame, x, y, rot, sx, sy, alpha, tint, additive = 9 floats each ----
+        let pcount = self.fx.particle_draws.len();
+        buf[35] = pcount as f64;
+        let mp = if self.mirror.enabled { self.mirror_progress() } else { 0.0 };
+        let (sw, cam, shake) = (self.screen_width, self.camera_x, self.trig.shake_off.0);
+        for p in &self.fx.particle_draws {
+            let (x, rot, sx) = if mp <= 0.0 { (p.x, p.rot, p.sx) }
+                else if mp >= 1.0 { (sw - p.x + 2.0 * cam - 2.0 * shake, -p.rot, -p.sx) }
+                else {
+                    let x = p.x + mp * (sw - 2.0 * (p.x - cam + shake));
+                    if mp >= 0.5 { (x, -p.rot, -p.sx) } else { (x, p.rot, p.sx) }
+                };
+            buf.extend_from_slice(&[p.frame as f64, x, p.y, rot, sx, p.sy, p.alpha, p.tint as f64, if p.additive { 1.0 } else { 0.0 }]);
         }
         let n = buf.len();
         self.fx.render_buf = buf;
@@ -921,12 +1138,57 @@ impl Game {
 
 // ---- per-frame sprite animation (game-scene.js `update`: texture swaps, saw spin, orb guides; level.js `updateAudioScale`) ----
 impl Game {
+    pub fn step_trigger_anims(&mut self, dt: f64) {
+        let list = self.fx.lists.trig_anim.clone();
+        for si in list {
+            let s = &self.fx.sprites[si];
+            if !s.flag("_trigAnimPlaying") || !s.active { continue; }
+            let t = s.num("_trigAnimT").unwrap_or(0.0) + dt;
+            let ft = s.num("_trigAnimFrameTime").unwrap_or(0.05);
+            let len = match s.props.get("_animFrames") { Some(Val::List(l)) => l.len(), _ => 0 };
+            let idx = (t / ft).floor();
+            let cur = s.num("_trigAnimIdx").unwrap_or(-1.0);
+            let s = &mut self.fx.sprites[si];
+            s.set_num("_trigAnimT", t);
+            if idx >= len as f64 { s.set_flag("_trigAnimPlaying", false); s.set_flag("_cropHidden", true); continue; }
+            if idx != cur {
+                s.set_num("_trigAnimIdx", idx);
+                if let Some(Some(fid)) = self.fx.anim_frames.get(&si).and_then(|v| v.get(idx as usize)) {
+                    let (a, fr) = self.fx.frames[*fid as usize].clone();
+                    let s = &mut self.fx.sprites[si];
+                    s.atlas = a; s.frame = fr;
+                    self.fx.sprite_frame[si] = *fid;
+                }
+            }
+        }
+    }
+
+    pub fn start_trigger_anims(&mut self, group: i64) {
+        let Some(list) = self.trig.group_anchors.get(&group).cloned() else { return };
+        for si in list {
+            if si >= self.fx.sprites.len() || !self.fx.lists.trig_anim.contains(&si) { continue; }
+            let s = &mut self.fx.sprites[si];
+            s.set_flag("_trigAnimPlaying", true);
+            s.set_num("_trigAnimT", 0.0);
+            s.set_num("_trigAnimIdx", -1.0);
+            s.set_flag("_cropHidden", false);
+        }
+    }
+
+    pub fn reset_trigger_anims(&mut self) {
+        for si in self.fx.lists.trig_anim.clone() {
+            let s = &mut self.fx.sprites[si];
+            s.set_flag("_trigAnimPlaying", false);
+            if s.active { s.set_flag("_cropHidden", true); }
+        }
+    }
+
     pub fn animate_sprites(&mut self, delta_ms: f64) {
         self.fx.anim_timer += delta_ms;
         if self.ldm { return; }
         let timer = self.fx.anim_timer;
-        let animated = self.fx.lists.animated.clone();
-        for si in animated {
+        let animated = std::mem::take(&mut self.fx.lists.animated);
+        for si in animated.iter().copied() {
             let s = &self.fx.sprites[si];
             if !s.active || !s.visible || self.sprite_hidden(si) { continue; }
             let last = match s.num("_lastAnimSwap") { Some(v) if v != 0.0 && !v.is_nan() => v, _ => 0.0 };
@@ -947,9 +1209,10 @@ impl Game {
                 }
             }
         }
+        self.fx.lists.animated = animated;
         let saw_t = timer / 1000.0;
-        let saws = self.fx.lists.saws.clone();
-        for si in saws {
+        let saws = std::mem::take(&mut self.fx.lists.saws);
+        for si in saws.iter().copied() {
             let s = &self.fx.sprites[si];
             if !s.active || !s.visible || self.sprite_hidden(si) { continue; }
             let mut speed = s.num("_Sawrotationspeed").unwrap_or(0.0034);
@@ -959,14 +1222,16 @@ impl Game {
             }
             self.fx.sprites[si].rotation += delta_ms * speed;
         }
+        self.fx.lists.saws = saws;
         let grav_rot = if self.p.gravity_flipped { std::f64::consts::PI } else { 0.0 };
-        let orbs = self.fx.lists.orbs.clone();
-        for si in orbs {
+        let orbs = std::mem::take(&mut self.fx.lists.orbs);
+        for si in orbs.iter().copied() {
             let s = &mut self.fx.sprites[si];
             if !s.active || !s.flag("_eeOrbGuide") || !s.flag("_OrbGuideGrav") { continue; }
             let base = match s.num("_OrbGuideRotation") { Some(v) if v.is_finite() => v, _ => 0.0 };
             s.rotation = base + grav_rot;
         }
+        self.fx.lists.orbs = orbs;
         if self.fx.meter_live { let (pk, vol) = self.fx.audio_peak; self.fx.meter.update(delta_ms / 1000.0, pk, vol); self.fx.audio_meter = self.fx.meter.value; }
         self.update_audio_scale(self.fx.audio_meter, self.camera_x, self.screen_width);
     }
@@ -992,7 +1257,8 @@ impl Game {
         let tas = (max_scale.min(0f64.max(smooth * 0.8)) * 1000.0).round() / 1000.0;
         let (min_x, max_x) = (camera_x - 200.0, camera_x + viewport + 200.0);
         let off = |s: &Sprite| match s.num("_eeWorldX") { Some(wx) if wx.is_finite() => wx < min_x || wx > max_x, _ => false };
-        for si in self.fx.lists.audio_scale.clone() {
+        let audio_scale = std::mem::take(&mut self.fx.lists.audio_scale);
+        for si in audio_scale.iter().copied() {
             let s = &mut self.fx.sprites[si];
             if !s.active || off(s) { continue; }
             if s.num("_eeLastAudioScale") != Some(tas) {
@@ -1001,8 +1267,10 @@ impl Game {
                 s.set_num("_eeLastAudioScale", tas);
             }
         }
+        self.fx.lists.audio_scale = audio_scale;
         let pulse = ((0.82 + smooth * 0.25) * 1000.0).round() / 1000.0;
-        for si in self.fx.lists.audio_pulse.clone() {
+        let audio_pulse = std::mem::take(&mut self.fx.lists.audio_pulse);
+        for si in audio_pulse.iter().copied() {
             let s = &mut self.fx.sprites[si];
             if !s.active || off(s) { continue; }
             if s.num("_eePulseMult") == Some(pulse) { continue; }
@@ -1011,8 +1279,10 @@ impl Game {
             s.scale_x = s.num("_eeObjScaleX").unwrap_or(1.0) * effect * pulse;
             s.scale_y = s.num("_eeObjScaleY").unwrap_or(1.0) * effect * pulse;
         }
+        self.fx.lists.audio_pulse = audio_pulse;
         let pulse_mult = 2f64.min(1.0 + smooth * 0.2);
-        for si in self.fx.lists.orbs.clone() {
+        let orbs = std::mem::take(&mut self.fx.lists.orbs);
+        for si in orbs.iter().copied() {
             let s = &mut self.fx.sprites[si];
             if !s.active || off(s) { continue; }
             let base = match s.num("_eeBaseScale") { Some(v) if v > 0.0 => v, _ => 0.75 };
@@ -1030,6 +1300,7 @@ impl Game {
                 s.set_num("_eeLastOrbScale", target);
             }
         }
+        self.fx.lists.orbs = orbs;
     }
 }
 
@@ -1103,4 +1374,10 @@ impl Game {
             }
         }
     }
+}
+
+/// `_gdLayerForDepth` of game-scene.js: the GD layer a depth belongs to (for the shader layer range)
+pub fn gd_layer_for_depth(d: f64) -> f64 {
+    if d < -10.5 { 3.0 } else if d < -7.5 { 4.0 } else if d < -3.0 { 5.0 } else if d < 4.5 { 6.0 } else if d < 7.5 { 7.0 }
+    else if d < 9.75 { 9.0 } else if d < 11.25 { 10.0 } else if d < 12.75 { 11.0 } else { 12.0 }
 }

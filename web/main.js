@@ -1,13 +1,13 @@
 // Browser front end for the Rust port: the game (simulation, triggers, sprite state) runs in wasm, this file only draws what it hands over.
 import { AudioFx } from "./audio_fx.js";
 import { createEndFx } from "./endfx.js";
-import { createGL } from "./glr.js";
+import { createGL } from "./glr.js?v=20261130e";
 import { showLoading } from "./loading.js";
 const params = new URLSearchParams(location.search);
 const LEVEL = params.get("level") || "1";
 const AUTO = params.get("auto");          // "N": play N frames without a keyboard (headless screenshots), jumping every ~JUMP frames
 const JUMP = Number(params.get("jump") || 0);
-const WASM = params.get("wasm") || "wd_core.wasm";
+const WASM = params.get("wasm") || "wd_core.wasm?v=20261130e";
 const SHEETS = "../ref/assets/sheets/";
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d"); // transparent: the level layer is the WebGL canvas behind it
@@ -49,17 +49,18 @@ async function main() {
   window.__WD = { w, put, text };
 
   // ---- atlases ----
-  const sheets = ["GJ_GameSheet", "GJ_GameSheet02", "GJ_GameSheet03", "GJ_GameSheet04", "GJ_GameSheetGlow", "GJ_GameSheetIcons", "GJ_WebSheet", "GJ_EditorSheet01", "GJ_GameSheetEditor", "PixelSheet_01", "GJ_ParticleSheet", "GJ_LaunchSheet", "FireSheet_01-hd", "CCControlColourPickerSpriteSheet-uhd"];
+  const sheets = ["GJ_GameSheet", "GJ_GameSheet02", "GJ_GameSheet03", "GJ_GameSheet04", "GJ_GameSheetGlow", "GJ_GameSheetIcons", "GJ_WebSheet", "GJ_EditorSheet01", "GJ_GameSheetEditor", "PixelSheet_01", "GJ_ParticleSheet", "GJ_LaunchSheet", "FireSheet_01-hd", "Wavesheet", "CCControlColourPickerSpriteSheet-uhd"];
   const atlas = {};
   await Promise.all(sheets.map(async (name) => {
     const [json, img] = await Promise.all([loadText(SHEETS + name + ".json"), loadImage(SHEETS + name + ".png")]);
-    const [np, nl] = put(name), [jp, jl] = put(json);
+    const key = name === "PixelSheet_01" ? "PixelSheet_01-hd" : name;
+    const [np, nl] = put(key), [jp, jl] = put(json);
     w.wd_atlas_add(np, nl, jp, jl);
     const j = JSON.parse(json);
     let frames = j.frames;
     if (!frames && j.textures) frames = j.textures.flatMap((t) => t.frames);
     if (Array.isArray(frames)) frames = Object.fromEntries(frames.map((f) => [f.filename, f]));
-    atlas[name] = { frames, img };
+    atlas[key] = { frames, img };
   }));
 
   // ---- BeastAnim descriptions, mirror portals ----
@@ -85,6 +86,7 @@ async function main() {
   const loadLevelText = async (id, levelText) => {
     LEVEL_ID = id;
     { let ldm = 0; try { ldm = JSON.parse(localStorage.getItem("gd_settings") || "{}").enableLDM ? 1 : 0; } catch (e) {} w.wd_set_ldm(ldm); } // Low Detail Mode counts from the moment the level is built
+    { let o = {}; try { o = JSON.parse(localStorage.getItem("gd_settings") || "{}") || {}; } catch (e) {} w.wd_set_view_opts(o.showGlow === false ? 0 : 1, o.enablePortalGuide === false ? 0 : 1, o.enableOrbGuide ? 1 : 0); }
     w.wd_set_official(/^\d{5,}$/.test(id) ? 0 : 1);
     w.wd_visual_seed((Math.random() * 4294967295) >>> 0);
     {
@@ -270,14 +272,15 @@ async function main() {
   const drawFrame = (fr, x, y, rot, sx, sy, alpha, tint, blend, flips) => {
     const d = fr.d, f = d.frame;
     const fw = f.w, fh = f.h;
+    if (!(fw > 0 && fh > 0)) return;
     const src = d.sourceSize || { w: fw, h: fh }, ss = d.spriteSourceSize || { x: 0, y: 0 };
     if (snapOn && !rot && !flips && sx > 0 && sy > 0 && !d.rotated) {
       // upright sprites: put all four edges on whole device pixels, so two sprites that share an edge share the same pixels (no hairline gaps)
       const ox = -src.w / 2 + ss.x, oy = -src.h / 2 + ss.y;
       const L = snapPx(x + ox * sx), R = snapPx(x + (ox + fw) * sx), T = snapPx(y + oy * sy), B = snapPx(y + (oy + fh) * sy);
       if (R > L && B > T) {
-        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        ctx.globalCompositeOperation = blend === 1 ? "lighter" : "source-over";
+        ctx.globalAlpha = Math.max(0, Math.min(1, blend === 28 ? alpha * alpha : alpha));
+        ctx.globalCompositeOperation = blend === 1 || blend === 28 ? "lighter" : "source-over";
         if (tint >= 0 && tint !== 0xffffff) ctx.drawImage(tinted(fr, tint), 0, 0, fw, fh, L, T, R - L, B - T);
         else ctx.drawImage(fr.img, f.x, f.y, fw, fh, L, T, R - L, B - T);
         ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
@@ -288,14 +291,90 @@ async function main() {
     ctx.translate(x, y);
     if (rot) ctx.rotate(rot);
     ctx.scale((flips & 1 ? -1 : 1) * sx, (flips & 2 ? -1 : 1) * sy);
-    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-    ctx.globalCompositeOperation = blend === 1 ? "lighter" : "source-over";
+    ctx.globalAlpha = Math.max(0, Math.min(1, blend === 28 ? alpha * alpha : alpha));
+    ctx.globalCompositeOperation = blend === 1 || blend === 28 ? "lighter" : "source-over";
     const ox = -src.w / 2 + ss.x, oy = -src.h / 2 + ss.y;
     const ins = (fw < fr.img.width || fh < fr.img.height) ? 0.5 : 0; // Phaser frames here sample half a texel inside (core/main.js `insetFrameUVs`)
     if (tint >= 0 && tint !== 0xffffff) { const c = tinted(fr, tint); ctx.drawImage(c, ins, ins, fw - 2 * ins, fh - 2 * ins, ox, oy, fw, fh); }
     else if (d.rotated) { ctx.rotate(-Math.PI / 2); ctx.drawImage(fr.img, f.x, f.y, fh, fw, -oy - fh, ox, fh, fw); }
     else ctx.drawImage(fr.img, f.x + ins, f.y + ins, fw - 2 * ins, fh - 2 * ins, ox, oy, fw, fh);
     ctx.restore();
+  };
+
+  // ---- level gradients / custom particles (2.2 triggers) ----
+  const gradCorner = (b, q, i, pi) => ({ p: [b[q + pi], b[q + pi + 1]], c: [b[q + i * 4], b[q + i * 4 + 1], b[q + i * 4 + 2], b[q + i * 4 + 3]] });
+  const drawGradTri = (a, b, c, blend2D) => {
+    ctx.save();
+    ctx.globalCompositeOperation = blend2D;
+    const mean = [0, 1, 2].map(i => (a.c[i] + b.c[i] + c.c[i]) / 3);
+    const minA = Math.min(a.c[3], b.c[3], c.c[3]), maxA = Math.max(a.c[3], b.c[3], c.c[3]);
+    const p0 = a.p, p1 = b.p, p2 = c.p;
+    ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.closePath();
+    const g = ctx.createLinearGradient(p0[0], p0[1], p2[0], p2[1]);
+    const col = (v, alpha) => `rgba(${Math.round(v[0])},${Math.round(v[1])},${Math.round(v[2])},${Math.max(0, Math.min(1, alpha))})`;
+    g.addColorStop(0, col(a.c, a.c[3]));
+    g.addColorStop(0.5, col(mean, (minA + maxA) / 2));
+    g.addColorStop(1, col(c.c, c.c[3]));
+    ctx.fillStyle = g; ctx.fill(); ctx.restore();
+  };
+  const drawGradients = (buf, base, count, ox, oy) => {
+    for (let i = 0; i < count; i++) {
+      const q = base + i * 31;
+      if (!(q + 31 <= buf.length) || ![16, 17, 20, 21, 22, 23, 24, 25, 26, 27].every((k) => Number.isFinite(buf[q + k]))) continue;
+      ctx.save();
+      if (!buf[q + 30]) ctx.translate(ox, oy);
+      const blend = buf[q + 28] === 1 ? "lighter" : buf[q + 28] === 2 ? "multiply" : buf[q + 28] === 4 ? "difference" : "source-over";
+      const sq = buf[q + 28] === 1;
+      const corner = (i, pi) => { const k = gradCorner(buf, q, i, pi); if (sq) k.c[3] = k.c[3] * k.c[3]; return k; };
+      drawGradTri(corner(0, 16), corner(1, 18), corner(2, 20), blend);
+      drawGradTri(corner(1, 22), corner(3, 24), corner(2, 26), blend);
+      ctx.restore();
+    }
+  };
+  const gradLayer = (buf, q) => buf[q + 30] ? (buf[q + 29] < 0 ? 0 : 3) : (buf[q + 29] < 7.5 ? 1 : 2);
+  const drawGLGradients = (buf, base, count, layer, ox, oy, cls = null, gradClass = null) => {
+    for (let i = 0; i < count; i++) {
+      const q = base + i * 31;
+      if (gradLayer(buf, q) !== layer) continue;
+      if (cls !== null && gradClass(q) !== cls) continue;
+      const c = (o) => [buf[q + o], buf[q + o + 1], buf[q + o + 2], buf[q + o + 3]];
+      const blend = buf[q + 28];
+      const tl = [buf[q + 16], buf[q + 17]], tr = [buf[q + 18], buf[q + 19]], bl = [buf[q + 20], buf[q + 21]];
+      const br2 = [buf[q + 22], buf[q + 23]], br = [buf[q + 24], buf[q + 25]], bl2 = [buf[q + 26], buf[q + 27]];
+      const tlC = c(0), trC = c(4), blC = c(8), brC = c(12);
+      GL.tri([tl[0], tl[1], ...tlC], [tr[0], tr[1], ...trC], [bl[0], bl[1], ...blC], blend, ox, oy);
+      GL.tri([br2[0], br2[1], ...trC], [br[0], br[1], ...brC], [bl2[0], bl2[1], ...blC], blend, ox, oy);
+    }
+  };
+  const particleCache = new Map();
+  const particleFrame = (name) => {
+    if (particleCache.has(name)) return particleCache.get(name);
+    let fr = null;
+    for (const at of Object.values(atlas)) { const d = at && at.frames && at.frames[name]; if (d) { fr = { img: at.img, d }; break; } }
+    particleCache.set(name, fr);
+    return fr;
+  };
+  const drawParticles = (buf, base, count, ox, oy, glMode) => {
+    for (let i = 0; i < count; i++) {
+      const o = base + i * 9;
+      const name = buf[o] < 0 ? "square.png" : "particle_" + String(Math.max(0, buf[o] | 0)).padStart(2, "0") + "_001.png";
+      const fr = particleFrame(name) || particleFrame("particle_00_001.png");
+      if (!fr) continue;
+      if (glMode) GL.frame(fr, buf[o + 1] + ox, buf[o + 2] + oy, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7] | 0, buf[o + 8] ? 1 : 0, 0);
+      else drawFrame(fr, buf[o + 1] + ox, buf[o + 2] + oy, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7] | 0, buf[o + 8] ? 1 : 0, 0);
+    }
+  };
+
+  // ---- main-menu glitter (`ui-scene.js` `_menuGlitter`): small additive squares drifting around the menu centre ----
+  const menuGlitter = { parts: [], acc: 0 };
+  const stepMenuGlitter = (dt) => {
+    menuGlitter.acc += dt;
+    while (menuGlitter.acc >= 35) { menuGlitter.acc -= 35; menuGlitter.parts.push({ x: W / 2 + (Math.random() * 2 - 1) * 130, y: 320 + (Math.random() * 2 - 1) * 100, age: 0, life: 1000 + Math.random() * 1000 }); }
+    for (let i = menuGlitter.parts.length - 1; i >= 0; i--) { const q = menuGlitter.parts[i]; q.age += dt; if (q.age >= q.life) menuGlitter.parts.splice(i, 1); }
+  };
+  const drawMenuGlitter = () => {
+    const fr = particleFrame("square.png"); if (!fr) return;
+    for (const q of menuGlitter.parts) { const t = q.age / q.life, s = 0.5 * (1 - t), a = 0.6 + (0.2 - 0.6) * t; drawFrame(fr, q.x, q.y, 0, s, s, a, 20670, 1, 0); }
   };
 
   // ---- player visuals (web/player_vis.js) ----
@@ -312,7 +391,7 @@ async function main() {
     const camX = w.wd_game_scene(0), camY = w.wd_game_scene(1);
     const n = w.wd_pv_events();
     pv.players[0].hidden = pv.players[1].hidden = pvHidden;
-    pv.frame(dt, { ox: -camX, oy: camY, camX, camY, menu: menuMode || !!w.wd_ui_menu_active(), paused, won: won || !!window.__pvForceWon, restart: pvRestart, mirrorP: w.wd_mirror_progress(), endX: w.wd_game_scene(5), endY: w.wd_game_scene(4), screenW: W, events: n ? text(n).split("|") : [] });
+    pv.frame(dt, { ox: -camX, oy: camY, camX, camY, menu: menuMode || !!w.wd_ui_menu_active(), paused, won: won || !!window.__pvForceWon, restart: pvRestart, mirrorP: w.wd_mirror_progress(), endX: w.wd_game_scene(5), endY: w.wd_game_scene(4), screenW: W, frameKey: w.wd_frame_key(), events: n ? text(n).split("|") : [] });
     pvRestart = false;
   };
   // text objects: a frame named `@text` / `<size>|<text>` is drawn with the bitmap font (origin at the centre)
@@ -491,11 +570,11 @@ async function main() {
   addEventListener("keydown", down); addEventListener("keyup", up);
   const toGame = (e) => { const r = canvas.getBoundingClientRect(); const sc = Math.min(r.width / W, r.height / H); const ox = r.left + (r.width - W * sc) / 2, oy = r.top + (r.height - H * sc) / 2; return [(e.clientX - ox) / sc, (e.clientY - oy) / sc]; };
   canvas.addEventListener("wheel", (e) => { const [x, y] = toGame(e); w.wd_ui_wheel(x, y, e.deltaY); e.preventDefault(); }, { passive: false });
-  canvas.addEventListener("pointerdown", (e) => { if (loadingLevel) return; const [x, y] = toGame(e); w.wd_ui_pointer(0, x, y); if (!w.wd_ui_menu_active()) down(e); });
+  canvas.addEventListener("pointerdown", (e) => { if (loadingLevel) return; const [x, y] = toGame(e); w.wd_ui_pointer(0, x, y); if (!w.wd_ui_menu_active() && !w.wd_ui_over_start_pos(x, y)) down(e); });
   addEventListener("pointermove", (e) => { const [x, y] = toGame(e); w.wd_ui_pointer(1, x, y); });
   addEventListener("pointerup", (e) => { if (loadingLevel) return; const [x, y] = toGame(e); w.wd_ui_pointer(2, x, y); up(e); });
   let sliding = false, wasDead = false;
-  const startPlaying = () => { pvRestart = true; menuMode = false; paused = false; won = false; playTime = 0; jumps = 0; w.wd_ui_close_end(); attempts = 1; practiceOn = false; afx.stopMusic(); w.wd_ui_start_game(); applyOptions(); w.wd_game_begin_slide(); sliding = true; w.wd_ui_hud(); w.wd_ui_hud_pause(0); bump("gd_totalAttempts"); bumpLevel("Attempts"); w.wd_ui_attempt(1, w.wd_game_scene(0)); if (!ac) ensureAudio(); };
+  const startPlaying = () => { pvRestart = true; menuMode = false; paused = false; won = false; playTime = 0; jumps = 0; w.wd_ui_close_end(); attempts = 1; practiceOn = false; afx.stopMusic(); w.wd_ui_start_game(); applyOptions(); w.wd_game_begin_slide(); sliding = true; w.wd_ui_hud(); spGui = ""; w.wd_ui_hud_pause(0); bump("gd_totalAttempts"); bumpLevel("Attempts"); w.wd_ui_attempt(1, w.wd_game_scene(0)); if (!ac) ensureAudio(); };
   // the slide-in ends: the song starts and the pause button fades in
   const pollSlide = () => { if (!sliding) return; const ss = w.wd_game_slide_state(); if (ss === 2) { sliding = false; w.wd_ui_hud_pause(1); if (ac) startMusic(musicNow()); else ensureAudio().then(() => startMusic(musicNow())); } };
   const saveBest = () => {
@@ -511,6 +590,7 @@ async function main() {
     try { const a = JSON.parse(localStorage.getItem(`gd_${main ? "secret" : "user"}Coins_level_${LEVEL_ID}_slots`) || "[]"); for (const sl of a) if (sl >= 0 && sl < 3) saved |= 1 << sl; } catch (e) {}
     w.wd_ui_end_coins(main ? 1 : 0, count, o ? o.run : 0, o ? o.saved : saved);
   };
+  let spGui = "";
   const restarted = () => { pvRestart = true; saveBest(); bump("gd_totalAttempts"); bumpLevel("Attempts"); attempts++; w.wd_ui_attempt(attempts, w.wd_game_scene(0)); if (practiceOn && !readSettings().practiceMusicSync) { if (!source) startMusic(info.musicOffset || 0); } else startMusic(musicNow()); }; // practice without music sync keeps the song playing
   // ---- level editor host glue ----
   const edDown = new Set();
@@ -618,6 +698,7 @@ async function main() {
     const num = (v, d) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : d);
     w.wd_game_set_options(saved.noclip ? 1 : 0, saved.noclipAccuracy ? 1 : 0, num(saved.speedHack, 1), num(saved.respawnDelay, 1), saved.smartStartPos ? 1 : 0);
     w.wd_set_ldm(saved.enableLDM ? 1 : 0);
+    w.wd_set_view_opts(saved.showGlow ? 1 : 0, saved.enablePortalGuide ? 1 : 0, saved.enableOrbGuide ? 1 : 0);
     w.wd_game_set_hitbox_opts(saved.showHitboxes ? 1 : 0, saved.hitboxTrail ? 1 : 0, saved.hitboxesOnDeath ? 1 : 0);
     w.wd_ui_apply_hud();
     return saved;
@@ -672,6 +753,7 @@ async function main() {
       else if (ev === "PausePractice") { practiceOn = !practiceOn; w.wd_game_practice(0); w.wd_ui_practice(practiceOn ? 1 : 0); doResume(); doPause(); }
       else if (ev === "Checkpoint") { if (practiceOn) w.wd_game_practice(1); }
       else if (ev === "ClearCheckpoint") { if (practiceOn) w.wd_game_practice(2); }
+      else if (ev === "StartPosPrev" || ev === "StartPosNext") { if (!paused && !sliding && !won && w.wd_game_start_pos_count() > 0) { w.wd_game_change_start_pos(ev === "StartPosNext" ? 1 : -1); restarted(); } }
       else if (ev.startsWith("url:")) window.open(ev.slice(4), "_blank");
     }
   };
@@ -743,6 +825,7 @@ async function main() {
     }
     ctx.restore();
   };
+  let postFinish = null;
   const render = () => {
     fitCanvas();
     const n = w.wd_render_build();
@@ -755,7 +838,16 @@ async function main() {
     if (useGL) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); ctx.restore(); }
     // background
     if (useGL) {
+      let su = null;
+      if (!menuMode && !w.wd_ui_menu_active() && !window.WD_EDITOR_ON) { const st = text(w.wd_shader_uniforms()); if (st !== "null") su = JSON.parse(st); }
+      GL.shader(su);
+      const lmin = su ? su.layerMin : 1, lmax = su ? su.layerMax : 15;
+      const split = !!su && (lmin > 2 || lmax < 13);
+      const bgShaded = !!su && (lmin <= 1 || (!split && (buf[38] || 1) === 1 && (buf[39] || 0) === 0));
+      const shadedLayer = (layer) => !!su && (!split || (layer >= lmin && layer <= lmax));
+      const gdLayer = (d) => d < -10.5 ? 3 : d < -7.5 ? 4 : d < -3 ? 5 : d < 4.5 ? 6 : d < 7.5 ? 7 : d < 9.75 ? 9 : d < 11.25 ? 10 : d < 12.75 ? 11 : 12;
       GL.begin(shk[0], shk[1]);
+      GL.target(bgShaded);
       if (bgImg) { // the image over its own mirror, tiled (a TileSprite); the tint is a vertex colour
         const tw = bgImg.width, ih = bgImg.height, th = ih * 2, tint = buf[22] & 0xffffff;
         const tx = ((buf[20] % tw) + tw) % tw, ty = ((buf[21] % th) + th) % th;
@@ -763,14 +855,46 @@ async function main() {
       } else GL.quad([0, 0, W, 0, W, H, 0, H], buf[22], 1, false);
       endfx.drawBack(GL);
       const base0 = 40 + tiles, ox0 = -camX + shakeX, oy0 = camY + shakeY;
-      for (let k = 0; k < count; k++) {
-        const o = base0 + k * 12;
-        if (buf[o + 10] === 1) break;
-        const fr = frames[buf[o]]; if (!fr) continue;
-        GL.frame(fr, buf[o + 1] + ox0, buf[o + 2] + oy0, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7], buf[o + 8], buf[o + 9]);
+      const gb = 40 + tiles + count * 12, gc = buf[34] | 0;
+      const pc0 = buf[35] | 0;
+      const layerClass = (layer) => shadedLayer(layer) ? 1 : layer < lmin ? 0 : 2;
+      const gradClass = (q) => layerClass(gdLayer(buf[q + 29]));
+      const pass = (cls) => {
+        if (gc) drawGLGradients(buf, gb, gc, 0, 0, 0, cls, gradClass);
+        GL.view(buf[38] || 1, buf[39] || 0);
+        if (gc) drawGLGradients(buf, gb, gc, 1, ox0, oy0, cls, gradClass);
+        for (let k = 0; k < count; k++) {
+          const o = base0 + k * 12;
+          if (buf[o + 10] === 1) break;
+          if (cls !== null && layerClass(buf[o + 11]) !== cls) continue;
+          const fr = frames[buf[o]]; if (!fr) continue;
+          GL.frame(fr, buf[o + 1] + ox0, buf[o + 2] + oy0, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7], buf[o + 8], buf[o + 9]);
+        }
+        if (cls === null || cls === 1) {
+          endfx.drawWall(ox0, oy0, w.wd_game_scene(5), w.wd_game_scene(4), iconColor("iconMainColor", "04FF00"), !menuMode && !w.wd_ui_menu_active() && !window.WD_EDITOR_ON, GL.frame);
+          if (pc0) drawParticles(buf, gb + gc * 31, pc0, ox0, oy0, true);
+        }
+        if (gc) drawGLGradients(buf, gb, gc, 2, ox0, oy0, cls, gradClass);
+        GL.view(1, 0);
+        if (gc) drawGLGradients(buf, gb, gc, 3, 0, 0, cls, gradClass);
+      };
+      if (!su) { pass(null); GL.end(); }
+      else {
+        GL.target(false); pass(0);
+        GL.target(true); pass(1);
+        const topPass = (cls) => {
+          GL.view(buf[38] || 1, buf[39] || 0);
+          for (let k = 0; k < count; k++) {
+            const o = base0 + k * 12;
+            if (buf[o + 10] !== 1 || layerClass(buf[o + 11]) !== cls) continue;
+            const fr = frames[buf[o]] || textFrame(buf[o]); if (!fr) continue;
+            GL.frame(fr, buf[o + 1] + ox0, buf[o + 2] + oy0, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7], buf[o + 8], buf[o + 9]);
+          }
+          GL.view(1, 0);
+        };
+        if (shadedLayer(8)) postFinish = () => { GL.target(false); topPass(0); GL.target(true); topPass(1); GL.composite(); GL.target(false); pass(2); topPass(2); GL.end(); };
+        else { GL.composite(); GL.target(false); pass(2); GL.end(); }
       }
-      endfx.drawWall(ox0, oy0, w.wd_game_scene(5), w.wd_game_scene(4), iconColor("iconMainColor", "04FF00"), !menuMode && !w.wd_ui_menu_active() && !window.WD_EDITOR_ON, GL.frame);
-      GL.end();
     } else {
     // background
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
@@ -814,6 +938,8 @@ async function main() {
       return buf;
     }
     const ox = -camX + shakeX, oy = camY + shakeY;
+    const vz = buf[38] || 1, va = buf[39] || 0, vOn = vz !== 1 || va !== 0;
+    if (vOn) { ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(va * Math.PI / 180); ctx.scale(vz, vz); ctx.translate(-W / 2, -H / 2); }
     let i = 0;
     for (; i < count; i++) {
       const o = base + i * 12;
@@ -823,15 +949,31 @@ async function main() {
       drawFrame(fr, buf[o + 1] + ox, buf[o + 2] + oy, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7], buf[o + 8], buf[o + 9]);
     }
     if (!useGL) endfx.drawWall(ox, oy, w.wd_game_scene(5), w.wd_game_scene(4), iconColor("iconMainColor", "04FF00"), !menuMode && !w.wd_ui_menu_active() && !window.WD_EDITOR_ON);
+    const gbase = base + count * 12;
+    const gcount = buf[34] | 0, pcount = buf[35] | 0;
+    if (gcount && !useGL) drawGradients(buf, gbase, gcount, ox, oy);
+    const pbase = gbase + gcount * 31;
+    if (pcount && !useGL) drawParticles(buf, pbase, pcount, ox, oy, false);
     pv.drawWorld(ox, oy);
     endfx.drawPortalParticles(ox, oy);
+    if (postFinish) i = count;
     for (; i < count; i++) {
       const o = base + i * 12;
       const fr = frames[buf[o]] || textFrame(buf[o]); if (!fr) continue;
       drawFrame(fr, buf[o + 1] + ox, buf[o + 2] + oy, buf[o + 3], buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7], buf[o + 8], buf[o + 9]);
     }
+    if (postFinish) {
+      const f = postFinish; postFinish = null;
+      if (vOn) ctx.restore();
+      GL.target(true);
+      GL.liveCanvas(canvas, -shk[0], -shk[1]);
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H); ctx.restore();
+      f();
+      if (vOn) { ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(va * Math.PI / 180); ctx.scale(vz, vz); ctx.translate(-W / 2, -H / 2); }
+    }
     pv.drawTop(ox, oy);
     drawEdMarks(ox, oy);
+    if (vOn) ctx.restore();
     // ground
     ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
     if (groundImg) {
@@ -1014,6 +1156,7 @@ async function main() {
     if (!menuMode && buf[6] && !wasDead) { afx.playEffect("explode_11", { volume: 0.65 * afx.userSfx() }); if (!(practiceOn && !readSettings().practiceMusicSync)) stopSong(); }
     wasDead = !!buf[6];
     if (!menuMode) w.wd_ui_hud_update(Math.max(0, Math.min(100, buf[30] * 100)));
+    if (!menuMode) { const st = readSettings(), spKey = [w.wd_game_start_pos_index(), w.wd_game_start_pos_count(), st.startPosSwitcher ? 1 : 0, Math.min(1, Math.max(0.05, Number(st.startPosOpacity) || 1))]; if (spKey.join() !== spGui) { spGui = spKey.join(); w.wd_ui_start_pos(...spKey); } }
     if (!menuMode && !paused) {
       if (!won) { playTime += dt / 1000; if (held && !wasHeld) jumps++; wasHeld = held; }
       if (!won && w.wd_game_percent(2)) { won = true; winClock = 0; winStarted = false; } // the player starts flying into the end wall
@@ -1043,6 +1186,7 @@ async function main() {
     lp("misc");
     endfx.drawFront();
     drawHud();
+    if (menuMode) { stepMenuGlitter(paused ? 0 : dt); drawMenuGlitter(); }
     if (!window.__hideUI || menuMode || window.WD_EDITOR_ON) drawUi(); // toggleUI hides the HUD in a level
     if (shotNext) { shotNext = false; const c = document.createElement("canvas"); c.width = W; c.height = H; const g = c.getContext("2d"); try { g.drawImage(gcanvas, 0, 0, W, H); } catch (e) {} g.drawImage(canvas, 0, 0, W, H); c.toBlob((b) => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `webdashers_${Date.now()}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }); }
     lp("ui");

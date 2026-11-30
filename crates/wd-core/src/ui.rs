@@ -62,7 +62,7 @@ impl Node {
 
 /// What a pressed button asks the game to do.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Action { None, Pause, PauseResume, PauseMenu, PauseReplay, PausePractice, Checkpoint, ClearCheckpoint, NextAfterWin, OpenLevelSelect, CloseLevelSelect, OpenUrl(&'static str), Settings, Stats, Info, News, Creator, Garage, Fullscreen, Soundtrack, PrevLevel, NextLevel, PlayLevel, SettingsClose, ToggleMenuMusic, Volume, Vault, Popup(&'static str), OptTab(usize), OptClose, OptToggle(usize), OptFocus(usize), OptChanged, InfoBox(&'static str), InfoClose, Pop(&'static str, usize), LevelStats, Sfx(&'static str) }
+pub enum Action { None, Pause, PauseResume, PauseMenu, PauseReplay, PausePractice, Checkpoint, ClearCheckpoint, StartPosPrev, StartPosNext, NextAfterWin, OpenLevelSelect, CloseLevelSelect, OpenUrl(&'static str), Settings, Stats, Info, News, Creator, Garage, Fullscreen, Soundtrack, PrevLevel, NextLevel, PlayLevel, SettingsClose, ToggleMenuMusic, Volume, Vault, Popup(&'static str), OptTab(usize), OptClose, OptToggle(usize), OptFocus(usize), OptChanged, InfoBox(&'static str), InfoClose, Pop(&'static str, usize), LevelStats, Sfx(&'static str) }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Prop { X, Y, ScaleX, ScaleY, Alpha }
@@ -231,6 +231,7 @@ pub struct Ui {
     /// saved game options (gd_settings keys; booleans as 0/1)
     pub opts: HashMap<String, f64>,
     pub hud_pct_value: f64,
+    pub hud_sp: (f64, f64, bool, f64),
     pub opt_open: bool,
     pub opt_page: usize,
     pub opt_tabs: Vec<usize>,
@@ -739,6 +740,11 @@ impl Ui {
         self.make_bouncy(cp, 0.8, Cond::Always, Action::Checkpoint); { let n = self.node(cp); n.tag = "hud_cp"; n.visible = false; n.hit_scale = 2.0; }
         let cl = self.image("GJ_GameSheet03", "GJ_removeCheckBtn_001.png", sw / 2.0 + 50.0, 640.0 - 60.0, 30.0, 0.8);
         self.make_bouncy(cl, 0.8, Cond::Always, Action::ClearCheckpoint); { let n = self.node(cl); n.tag = "hud_cp"; n.visible = false; n.hit_scale = 1.5; }
+        for (dx, flip, action) in [(-90.0, false, Action::StartPosPrev), (90.0, true, Action::StartPosNext)] {
+            let a = self.image("GJ_GameSheet03", "GJ_arrow_01_001.png", sw / 2.0 + dx, 640.0 - 60.0, 100.0, 0.6);
+            self.make_bouncy(a, 0.6, Cond::Always, action); { let n = self.node(a); n.flip_x = flip; n.tag = "hud_sp"; n.visible = false; }
+        }
+        let t = self.text_node("bigFont", 40.0, "0/0", sw / 2.0, 640.0 - 60.0, 100.0, 0.5, 0.5, 1.0); { let n = self.node(t); n.tag = "hud_sp_text"; n.visible = false; }
         self.apply_hud_options();
     }
 
@@ -758,7 +764,24 @@ impl Ui {
             }
         } }
         let p = self.hud_pct_value; self.set_percent(p);
+        let sp = self.hud_sp; self.set_start_pos_gui(sp.0, sp.1, sp.2, sp.3);
     }
+
+    /// `_startPosText.setText`, `_startPosGui.setVisible(window.startPosSwitcher && _startPosCount > 0)` and `setAlpha(window.startPosOpacity)`
+    pub fn set_start_pos_gui(&mut self, index: f64, total: f64, on: bool, opacity: f64) {
+        self.hud_sp = (index, total, on, opacity);
+        let text = format!("{}/{}", if index < 0.0 { 0 } else { index as i64 + 1 }, total.max(0.0) as i64);
+        let vis = on && total > 0.0;
+        let w = self.fonts.get("bigFont").cloned().unwrap_or_default().width(&text, 40.0);
+        for slot in self.nodes.iter_mut() { if let Some(n) = slot {
+            if !n.tag.starts_with("hud_sp") { continue; }
+            n.visible = vis; n.alpha = opacity;
+            if n.tag == "hud_sp" { n.interactive = vis; }
+            if n.tag == "hud_sp_text" && n.text != text { n.text = text.clone(); n.width = w; }
+        } }
+    }
+
+    pub fn over_start_pos_gui(&self, x: f64, y: f64) -> bool { self.hit_test(x, y).map_or(false, |i| self.get(i).map_or(false, |n| n.tag == "hud_sp")) }
 
     pub fn reset_to_main_menu(&mut self) { self.nodes.clear(); self.tweens.clear(); self.events.clear(); self.level_select_open = false; self.paused = false; self.starting = false; self.pointer_down_node = None; self.build_main_menu(); }
 

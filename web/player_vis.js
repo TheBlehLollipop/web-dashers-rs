@@ -28,6 +28,17 @@
     return (Math.round(ar + (br - ar) * t) << 16) | (Math.round(ag + (bg - ag) * t) << 8) | Math.round(ab + (bb - ab) * t);
   };
   const sortBySuffix = (a, b) => (parseInt((String(a).match(/_(\d+)\.png$/) || [0, 0])[1], 10) || 0) - (parseInt((String(b).match(/_(\d+)\.png$/) || [0, 0])[1], 10) || 0);
+  // `_frameDelta` / `_frameAngleRange`: reverse (bit 1) and sideways (bit 2) gameplay transform an emitter
+  const frameDelta = (dx, dy, key) => {
+    if (key & 1) dx = -dx;
+    return (key & 2) ? [-dy, -dx] : [dx, dy];
+  };
+  const frameAngleRange = (min, max, key) => {
+    let lo = min, hi = max;
+    if (key & 1) [lo, hi] = [180 - hi, 180 - lo];
+    if (key & 2) [lo, hi] = [270 - hi, 270 - lo];
+    return [lo, hi];
+  };
 
   // ---- icon atlases (plist + png, repacked like config.js `_buildIconAtlasFromPlist`) ----
   const plistNode = (el) => {
@@ -71,7 +82,8 @@
         const a = rnd(this.angle[0], this.angle[1]) * Math.PI / 180, sp = typeof this.speed === "number" ? this.speed : rnd(this.speed[0], this.speed[1]);
         const life = typeof this.life === "number" ? this.life : rnd(this.life[0], this.life[1]);
         const ox = this.spreadX ? rnd(this.spreadX[0], this.spreadX[1]) : 0;
-        this.parts.push({ x: (x ?? this.px) + ox, y: y ?? this.py, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, age: 0, life });
+        const oy = this.spreadY ? rnd(this.spreadY[0], this.spreadY[1]) : 0;
+        this.parts.push({ x: (x ?? this.px) + ox, y: (y ?? this.py) + oy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, age: 0, life });
       }
     }
     update(dt) { // dt in ms
@@ -206,7 +218,7 @@
         this.circles = []; this.dashFx = null;
         this.pieces = null; this.burst = null; this.flash = null; this.deathFx = null; this.fireTime = 0; this.ended = null;
         this.lastCamY = 0; this.landIdx = false; this.wasDead = false; this.wasActive = false;
-        this.streak = newStreak(); this.boost = false; this.lastMode = -1; this.wave = { pts: [], pos: null, active: false, pool: [] };
+        this.streak = newStreak(); this.boost = false; this.lastMode = -1; this.particleFrameKey = -1; this.wave = { pts: [], pos: null, active: false, pool: [] };
         this.em = {
           ground: new Emitter({ speed: [110, 190], angle: [225, 315], life: [150, 450], scale: [0.5, 0], alpha: [1, 0], gy: 600, freq: 1000 / 30 }),
           fly: new Emitter({ speed: [22, 38], angle: [225, 315], life: [150, 450], scale: [0.5, 0], alpha: [1, 0], gy: 600, freq: 1000 / 30, tint: { start: 16737280, end: 16711680 } }),
@@ -215,6 +227,11 @@
           land1: new Emitter({ speed: [250, 350], angle: [210, 330], life: [50, 600], scale: [0.625, 0], alpha: [1, 0], gy: 1000 }),
           land2: new Emitter({ speed: [250, 350], angle: [210, 330], life: [50, 600], scale: [0.625, 0], alpha: [1, 0], gy: 1000 }),
         };
+        // the swing copter's two burst emitters (`_swingBurstEmitters`, colour 0xff6400 -> 0xff0000)
+        this.swingBurst = [-10, 10].map((offsetY) => ({
+          em: new Emitter({ speed: [150, 250], angle: [0, 0], life: [100, 180], scale: [0.125, 0], alpha: [1, 1], tint: { start: 0xff6400, end: 0xff0000 }, freq: 14, spreadX: [-2, 2], spreadY: [-2, 2] }),
+          offsetY, baseAngle: offsetY < 0 ? -135 : 135, active: false,
+        }));
         this.fx = [];                                   // orb / pad / portal / gravity effects (world space)
       }
       primary() { return this.inverted ? cfg.second : cfg.main; }
@@ -227,6 +244,14 @@
         if (style === "bird") return [{ kind: "glow", name: `${prefix}_glow_001.png`, depth: 12.05 }, { kind: "secondary", name: `${prefix}_2_001.png`, depth: 12.2 }, { kind: "base", name: base, depth: 12.3 }, { kind: "overlay", name: `${prefix}_3_001.png`, depth: 12.1 }, { kind: "extra", name: `${prefix}_extra_001.png`, depth: 12.4 }];
         if (style === "ship") return [{ kind: "glow", name: `${prefix}_glow_001.png`, depth: 12.2 }, { kind: "base", name: base, depth: 12.3 }, { kind: "overlay", name: `${prefix}_2_001.png`, depth: 12.1 }, { kind: "extra", name: `${prefix}_extra_001.png`, depth: 12.4 }];
         return [{ kind: "glow", name: `${prefix}_glow_001.png`, depth: 9 }, { kind: "base", name: base, depth: 10 }, { kind: "overlay", name: `${prefix}_2_001.png`, depth: 8 }, { kind: "extra", name: `${prefix}_extra_001.png`, depth: 12 }];
+      }
+
+      reflect(p, key) {
+        const X = p.x, Y = T - p.y;
+        for (const it of this.items) {
+          if (key & 1) { it.x = 2 * X - it.x; it.rot = -it.rot; it.sx = -it.sx; }
+          if (key & 2) { const dx = it.x - X, dy = it.y - Y; it.x = X - dy; it.y = Y - dx; it.rot = Math.PI / 2 - it.rot; it.sx = -it.sx; }
+        }
       }
 
       push(group, kind, name, depth, x, y, rot, sx, sy, tint, extraKey) {
@@ -705,6 +730,9 @@
     };
 
     const players = [new Vis(0), new Vis(1)];
+    // ship/UFO flight glitter (`game-scene.js` `_glitterEmitter`): additive squares spread over the screen, centred on the camera
+    const glitter = new Emitter({ speed: 0, angle: [0, 0], life: [200, 1800], scale: [0.375, 0], alpha: [1, 0], freq: 60, additive: true });
+    glitter.spreadX = [-W / 1.8, W / 1.8]; glitter.spreadY = [-320, 320]; glitter.tint = cfg.main;
     const parse = (v, a) => ({
       y: a[0], x: a[1], rot: a[2], dead: !!a[3], mini: !!a[4], ship: !!a[5], wave: !!a[6], ball: !!a[7], ufo: !!a[8], spider: !!a[9], robot: !!a[10],
       gf: !!a[11], mir: !!a[12], onGround: !!a[13], onCeiling: !!a[14], dashing: !!a[15], dashY: a[16], yVel: a[17], jumping: !!a[18], upDown: !!a[19],
@@ -810,7 +838,7 @@
         const D = v.deathFx, A = D.atlas, name = A.names[Math.min(A.names.length - 1, Math.floor(D.t / 50))], k = D.size * (40 / 30) / A.res * 1.5;
         drawFrame({ img: A.img, d: A.frames[name] }, D.x, D.y, 0, k, k, 1, -1, 0, 0);
       }
-      if (v.burst) for (const q of v.burst.parts) { const t = q.age / q.life; drawSquare("square.png", q.x, q.y, lerp(18 / 32, 0, t), 1 - t, v.burst.tint, true); }
+      if (v.burst) for (const q of v.burst.parts) { const t = q.age / q.life; drawSquare("square.png", this.mx(q.x + ox), q.y + oy, lerp(18 / 32, 0, t), 1 - t, v.burst.tint, true); }
       if (v.flash) {
         const t = v.flash.t, radius = 14 + t * 76, alpha = Math.max(0, 1 - t * t);
         ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = alpha; ctx.fillStyle = "#" + (v.primary() & 0xffffff).toString(16).padStart(6, "0");
@@ -889,16 +917,17 @@
           v.lastCamY = camY;
           // events (shared log, applied to the primary player except the explicit second-player tags)
           // death / respawn edges
-          if (!active) { v.wasActive = false; v.em.ground.stop(); v.em.fly.stop(); v.em.fly2.stop(); v.em.drag.stop(); streakStop(v.streak); streakReset(v.streak); v.wave.active = false; v.wave.pts.length = 0; v.pieces = v.burst = v.flash = v.deathFx = null; v.prevItems = []; continue; }
-          if (p.dead && !was && !o.menu && !v.ended) { killEffects(v, p, ox, oy, camY); streakStop(v.streak); streakReset(v.streak); v.wave.active = false; v.wave.pts.length = 0; for (const e of Object.values(v.em)) { if (e !== v.em.land1 && e !== v.em.land2) { e.stop(); e.clear(); } } }
+          if (!active) { v.wasActive = false; v.em.ground.stop(); v.em.fly.stop(); v.em.fly2.stop(); v.em.drag.stop(); for (const b of v.swingBurst) { b.em.stop(); b.active = false; } streakStop(v.streak); streakReset(v.streak); v.wave.active = false; v.wave.pts.length = 0; v.pieces = v.burst = v.flash = v.deathFx = null; v.prevItems = []; continue; }
+          if (p.dead && !was && !o.menu && !v.ended) { killEffects(v, p, ox, oy, camY); streakStop(v.streak); streakReset(v.streak); v.wave.active = false; v.wave.pts.length = 0; for (const e of Object.values(v.em)) { if (e !== v.em.land1 && e !== v.em.land2) { e.stop(); e.clear(); } } for (const b of v.swingBurst) { b.em.stop(); b.em.clear(); b.active = false; } }
           if (!p.dead && was) { v.pieces = v.burst = v.flash = v.deathFx = null; v.ended = null; v.circles.length = 0; v.dashFx = null; }
-          if (o.restart) { v.pieces = v.burst = v.flash = v.deathFx = null; v.ended = null; streakReset(v.streak); v.boost = false; v.wave.pts.length = 0; v.circles.length = 0; v.dashFx = null; v.fx.length = 0; }
+          if (o.restart) { v.pieces = v.burst = v.flash = v.deathFx = null; v.ended = null; streakReset(v.streak); v.boost = false; v.wave.pts.length = 0; v.circles.length = 0; v.dashFx = null; v.fx.length = 0; for (const b of v.swingBurst) { b.em.stop(); b.em.clear(); b.active = false; } }
           // level end fly-out
           if (!o.won && v.ended) v.ended = null;
           if (o.won && !v.ended && !p.dead && v.prevItems.length) v.startEnd(p, o);
           if (v.ended) { v.stepEnd(dtMsOf(dt), o); }
           else if (!p.dead && !o.menu && !v.hidden) {
             v.layout(p, dt);
+            v.reflect(p, o.frameKey | 0);
             v.prevItems = v.items.map((i) => ({ ...i }));
           }
           // dash glow sprite
@@ -913,10 +942,19 @@
           // particles and trails (`_updateParticles`)
           const live = !cfg.ldm && !o.menu && !p.dead && !v.ended && !v.hidden;
           const E = v.em;
-          if (!live) { for (const e of [E.ground, E.fly, E.fly2, E.drag]) e.stop(); if (!v.ended) { streakStop(v.streak); v.wave.active = false; } if (cfg.ldm) { v.streak.pts.length = 0; v.wave.pts.length = 0; } }
+          if (!live) { for (const e of [E.ground, E.fly, E.fly2, E.drag]) e.stop(); for (const b of v.swingBurst) { b.em.stop(); b.active = false; } if (!v.ended) { streakStop(v.streak); v.wave.active = false; } if (cfg.ldm) { v.streak.pts.length = 0; v.wave.pts.length = 0; } }
           else {
+            // `_applyParticleFrame`: reverse (bit 1) and sideways (bit 2) reflect the movement emitters' angles and gravity
+            const fk0 = o.frameKey | 0;
+            if (v.particleFrameKey !== fk0) {
+              v.particleFrameKey = fk0;
+              for (const [em, mn, mx, g] of [[E.ground, 225, 315, 600], [E.fly, 225, 315, 600], [E.fly2, 180, 360, 600], [E.land1, 210, 330, 1000], [E.land2, 210, 330, 1000]]) {
+                em.angle = frameAngleRange(mn, mx, fk0);
+                const [gx, gy] = frameDelta(0, g, fk0); em.gx = gx; em.gy = gy;
+              }
+            }
             const wx = p.x, wy = T - p.y, cs = Math.cos(p.rot), sn = Math.sin(p.rot);
-            E.ground.px = wx - 20; E.ground.py = wy + (p.gf ? (-26 + (p.ufo ? -5 : 0)) : (26 + (p.ufo ? 5 : 0)));
+            { const [dx, dy] = frameDelta(-20, p.gf ? (-26 + (p.ufo ? -5 : 0)) : (26 + (p.ufo ? 5 : 0)), o.frameKey | 0); E.ground.px = wx + dx; E.ground.py = wy + dy; }
             const onG = p.onGround && !p.ship && !p.wave && !p.swing;
             onG ? E.ground.start() : E.ground.stop();
             const miniFlip = p.ship && p.mini && p.gf, dxo = p.wave || p.ufo ? 0 : (miniFlip ? -24 * 0.6 : -24), dyo = miniFlip ? 10 + (-18 - 10) * 0.6 : (p.wave ? 4 : (p.ufo ? 5 : 18)) * (p.gf ? -1 : 1);
@@ -951,13 +989,35 @@
             E.drag.angle = p.mir ? [245, 335] : [205, 295]; E.drag.gx = p.mir ? 700 : -700;
             const drag = p.ship && p.onGround && (p.gf ? p.onCeiling : !p.onCeiling);
             drag ? E.drag.start() : E.drag.stop();
+            // the swing copter's two burst emitters (`_updateSwingBurst`), lit on the opposite side of gravity
+            const fk = o.frameKey | 0;
+            if (p.swing && !p.dead && !v.hidden) {
+              const mini = p.mini ? 0.6 : 1, mirror = p.mir ? -1 : 1, rotation = p.mir ? -p.rot : p.rot;
+              const cc = Math.cos(rotation), ss = Math.sin(rotation);
+              for (const b of v.swingBurst) {
+                const lit = p.gf ? b.offsetY > 0 : b.offsetY < 0;
+                const lx = -9.5 * mini * mirror, ly = b.offsetY * mini;
+                const [bx, by] = frameDelta(lx * cc - ly * ss, lx * ss + ly * cc, fk);
+                b.em.px = wx + bx; b.em.py = wy + by;
+                const base = (p.mir ? 180 - b.baseAngle : b.baseAngle) + rotation * 180 / Math.PI;
+                b.em.angle = frameAngleRange(base - 10, base + 10, fk);
+                if (lit && !b.active) b.em.start(); else if (!lit && b.active) b.em.stop();
+                b.active = lit;
+              }
+            } else for (const b of v.swingBurst) { b.em.stop(); b.active = false; }
           }
           E.ground.tint = v.primary(); E.land1.tint = v.primary(); E.land2.tint = v.primary();
-          if (!o.paused) for (const e of Object.values(E)) e.update(dtMsOf(dt));
+          if (!o.paused) { for (const e of Object.values(E)) e.update(dtMsOf(dt)); for (const b of v.swingBurst) b.em.update(dtMsOf(dt)); }
           if (!o.paused) { updateDeath(v, dtMsOf(dt)); followPieces(v); }
           // timed fx (orb rings, gravity lines, teleport circles)
           if (!o.paused) { for (let i = v.fx.length - 1; i >= 0; i--) { const f = v.fx[i]; f.t += dtMsOf(dt); if (f.t >= f.dur) v.fx.splice(i, 1); } }
         }
+        // ship/UFO flight glitter: on while any player is flying (`PlayerObject.enterShipMode` / `enterUfoMode` toggle it)
+        const flying = players.some((v) => { const p = parse(v, v.s); return (p.ship || p.ufo) && !p.dead; });
+        glitter.tint = cfg.main;
+        if (flying && !o.menu && !cfg.ldm) glitter.start(); else glitter.stop();
+        glitter.px = o.camX + W / 2; glitter.py = T - o.camY;
+        if (!o.paused) glitter.update(dtMsOf(dt));
         // shared events from the simulation (one drain per frame)
         for (const ev of evs) {
           const v = players[0], p = parse(v, v.s);
@@ -988,11 +1048,13 @@
       },
       // world-space layer: trails, particles and the player icons
       drawWorld(ox, oy, o) {
+        for (const q of glitter.parts) { const t = q.age / q.life; drawSquare("square.png", this.mx(q.x + ox), q.y + oy, lerp(glitter.scale[0], glitter.scale[1], t), lerp(glitter.alpha[0], glitter.alpha[1], t), glitter.tintAt(t), true); }
         for (const v of players) {
           if (v.index === 1 && players[0].s[25] === 0) continue;
-          const E = v.em, dsq = (n, x, y, s, a, t, add) => drawSquare(n, x, y, s, a, t, add);
+          const E = v.em, dsq = (n, x, y, s, a, t, add) => drawSquare(n, this.mx(x), y, s, a, t, add);
           { const t0 = performance.now(); streakDraw(v, ox, oy); const P = window.__prof; if (P) { P.wvT = (P.wvT || 0) * 0.95 + (performance.now() - t0) * 0.05; P.wvN = v.wave.pts.length; } }
           E.ground.draw(dsq, ox, oy); E.fly.draw(dsq, ox, oy); E.fly2.draw(dsq, ox, oy); E.drag.draw(dsq, ox, oy);
+          for (const b of v.swingBurst) b.em.draw(dsq, ox, oy);
           this.drawFx(v, ox, oy, false);
           const items = v.items.slice().sort((a, b) => a.depth - b.depth || a.order - b.order);
           for (const it of items) {
@@ -1008,31 +1070,33 @@
       drawTop(ox, oy, o) {
         for (const v of players) {
           if (v.index === 1 && players[0].s[25] === 0) { /* the second player is not shown */ } else { const t0 = performance.now(); waveDraw(v, ox, oy); const P = window.__prof; if (P) { P.wvT = (P.wvT || 0) * 0.95 + (performance.now() - t0) * 0.05; P.wvN = v.wave.pts.length; } } // the wave trail lives in the level's top container now
-          const dsq = (n, x, y, s, a, t, add) => drawSquare(n, x, y, s, a, t, add);
+          const dsq = (n, x, y, s, a, t, add) => drawSquare(n, this.mx(x), y, s, a, t, add);
           v.em.land1.draw(dsq, ox, oy); v.em.land2.draw(dsq, ox, oy);
           this.drawFx(v, ox, oy, true, o);
         }
       },
       // screen-space death effects (drawn last)
       drawScreen() { for (const v of players) drawDeath(v); },
+      mx(x) { return this.mirrorP ? x + (W - 2 * x) * this.mirrorP : x; },
       drawFx(v, ox, oy, top, o) {
+        const mx = (x) => this.mx(x), mf = this.mirrorP >= 0.5 ? -1 : 1;
         for (const f of v.fx) {
           const t = clamp(f.t / f.dur, 0, 1);
           if (f.type === "ring" && top) {
             const radius = 10 + (1 - (1 - t) * (1 - t)) * (f.max - 10), alpha = Math.max(0, 1 - (1 - (1 - t) * (1 - t)));
             ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = alpha; ctx.fillStyle = "#" + (f.color & 0xffffff).toString(16).padStart(6, "0");
-            ctx.beginPath(); ctx.arc(f.x + ox, f.y + oy, radius, 0, TAU); ctx.fill(); ctx.restore();
+            ctx.beginPath(); ctx.arc(mx(f.x + ox), f.y + oy, radius, 0, TAU); ctx.fill(); ctx.restore();
           } else if (f.type === "tpold" && !top) {
             const e = 1 - Math.pow(1 - t, 3), s = lerp(0.85, 0.03, e);
             ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.45 * (1 - e); ctx.fillStyle = "#" + (f.color & 0xffffff).toString(16).padStart(6, "0");
-            ctx.beginPath(); ctx.arc(f.x + ox, f.y + oy, 30 * s, 0, TAU); ctx.fill(); ctx.restore();
+            ctx.beginPath(); ctx.arc(mx(f.x + ox), f.y + oy, 30 * s, 0, TAU); ctx.fill(); ctx.restore();
           } else if (f.type === "tpnew" && !top) {
             const e = 1 - Math.pow(1 - t, 3), s = lerp(1.25, 0.05, e), x = f.x + (f.mir ? 28 : -28) * e;
             ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 1 - e; ctx.fillStyle = "#" + (f.color & 0xffffff).toString(16).padStart(6, "0");
-            ctx.beginPath(); ctx.arc(x + ox, f.y + oy, 44 * s, 0, TAU); ctx.fill(); ctx.restore();
+            ctx.beginPath(); ctx.arc(mx(x + ox), f.y + oy, 44 * s, 0, TAU); ctx.fill(); ctx.restore();
           } else if (f.type === "tpdash" && !top) {
             const idx = Math.min(8, Math.max(1, Math.floor(t * 8) + 1)), fr = getFrame(`spiderDash_${String(idx).padStart(3, "0")}.png`);
-            if (fr) drawFrame({ img: fr.img, d: fr.d }, f.x + ox, f.y + oy, (f.up ? 90 : -90) * Math.PI / 180, Math.max(0.12, f.len / 400), 0.8, Math.max(0, 1 - t), f.color, 1, 0);
+            if (fr) drawFrame({ img: fr.img, d: fr.d }, mx(f.x + ox), f.y + oy, (f.up ? 90 : -90) * Math.PI / 180, Math.max(0.12, f.len / 400), 0.8 * mf, Math.max(0, 1 - t), f.color, 1, 0);
           } else if (f.type === "grav" && top && o) {
             const sh = 640, startY = f.up ? sh + 95 : -95, targetY = f.up ? -95 : sh + 95, e = 1 - (1 - t) * (1 - t), cy = lerp(startY, targetY, e), al = 1 - e;
             const fr = getFrame("gravityLine_001.png") || null;

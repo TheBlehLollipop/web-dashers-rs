@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 const PI: f64 = std::f64::consts::PI;
 const ADD: i32 = 1; // Phaser.BlendModes.ADD
+pub const SADD: i32 = 28;
 const T: f64 = 460.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +34,9 @@ pub struct Sprite {
     pub tint: Option<f64>,
     pub blend: i32,
     pub props: Props,
+    pub hsv_cache: std::cell::Cell<(f64, f64)>,
+    pub world_x: Option<f64>,
+    pub base_y: Option<f64>,
 }
 
 /// Property bag of a sprite. A sorted map of string keys spent a third of the frame in `memcmp`; this keeps a hash with each key, so a lookup
@@ -74,11 +78,18 @@ impl Props {
 
 impl Sprite {
     pub fn new(atlas: &str, frame: &str, x: f64, y: f64) -> Sprite {
-        Sprite { atlas: atlas.into(), frame: frame.into(), x, y, rotation: 0.0, scale_x: 1.0, scale_y: 1.0, alpha: 1.0, visible: true, active: true, flip_x: false, flip_y: false, tint: None, blend: 0, props: Props::default() }
+        Sprite { atlas: atlas.into(), frame: frame.into(), x, y, rotation: 0.0, scale_x: 1.0, scale_y: 1.0, alpha: 1.0, visible: true, active: true, flip_x: false, flip_y: false, tint: None, blend: 0, props: Props::default(), hsv_cache: std::cell::Cell::new((f64::NAN, 0.0)), world_x: None, base_y: None }
     }
-    pub fn num(&self, k: &str) -> Option<f64> { match self.props.get(k) { Some(Val::Num(n)) => Some(*n), _ => None } }
+    pub fn num(&self, k: &str) -> Option<f64> {
+        if k == "_eeWorldX" { return self.world_x; }
+        if k == "_eeBaseY" { return self.base_y; }
+        match self.props.get(k) { Some(Val::Num(n)) => Some(*n), _ => None }
+    }
     pub fn flag(&self, k: &str) -> bool { matches!(self.props.get(k), Some(Val::Bool(true))) }
-    pub fn set_num(&mut self, k: &'static str, v: f64) { self.props.insert(k, Val::Num(v)); }
+    pub fn set_num(&mut self, k: &'static str, v: f64) {
+        if k == "_eeWorldX" { self.world_x = Some(v); } else if k == "_eeBaseY" { self.base_y = Some(v); }
+        self.props.insert(k, Val::Num(v));
+    }
     pub fn set_flag(&mut self, k: &'static str, v: bool) { self.props.insert(k, Val::Bool(v)); }
     /// `setAngle(deg)`: Phaser wraps the angle into [-180, 180)
     pub fn set_angle(&mut self, deg: f64) {
@@ -116,7 +127,7 @@ pub struct AtlasFrame { pub width: f64, pub height: f64, pub real_w: f64, pub re
 
 /// The sprite lists the per-frame animation code walks (level.js `_animatedSprites`, `_sawSprites`, `_orbSprites`, `_audioScaleSprites`, `_audioPulseSprites`).
 #[derive(Default, Clone, Debug)]
-pub struct SpriteLists { pub animated: Vec<usize>, pub saws: Vec<usize>, pub orbs: Vec<usize>, pub audio_scale: Vec<usize>, pub audio_pulse: Vec<usize>, pub coins: Vec<usize> }
+pub struct SpriteLists { pub animated: Vec<usize>, pub trig_anim: Vec<usize>, pub saws: Vec<usize>, pub orbs: Vec<usize>, pub audio_scale: Vec<usize>, pub audio_pulse: Vec<usize>, pub coins: Vec<usize> }
 
 #[derive(Default)]
 pub struct Atlases { pub sheets: HashMap<String, HashMap<String, AtlasFrame>> }
@@ -180,6 +191,8 @@ pub struct Builder<'a> {
     pub atlases: &'a Atlases,
     pub sprites: Vec<Sprite>,
     pub spawn_order: f64,
+    enter_channel: f64,
+    parent_groups: Vec<f64>,
     pub secret_slots: i64,
     pub user_slots: i64,
     /// saved coin progress (linked object ids), for the collected look of coins
@@ -191,6 +204,9 @@ pub struct Builder<'a> {
     pub legacy_color_level: bool,
     pub is_editor: bool,
     pub ldm: bool,
+    pub show_glow: bool,
+    pub portal_guide: bool,
+    pub orb_guide: bool,
     /// `_groupSprites`: sprite indices per group, in registration order (may repeat)
     pub group_sprites: BTreeMap<i64, Vec<usize>>,
     /// pad particle emitters (`_cullableEmitters`), as indices into `sprites`
@@ -215,7 +231,7 @@ fn re_persp_outline(f: &str) -> bool { f.starts_with("persp_outline_") }
 
 impl<'a> Builder<'a> {
     pub fn new(atlases: &'a Atlases, rng: &'a mut dyn FnMut() -> f64) -> Builder<'a> {
-        Builder { atlases, sprites: Vec::new(), spawn_order: 0.0, secret_slots: 0, user_slots: 0, secret_done: Vec::new(), user_done: Vec::new(), beasts: Vec::new(), glow_keys: HashSet::new(), next_object_id: 0, legacy_color_level: false, is_editor: false, ldm: false, group_sprites: BTreeMap::new(), emitters: Vec::new(), pad_emitters: false, lists: SpriteLists::default(), prev_pad_emitter: None, color_channel_sprites: BTreeMap::new(), channel_blending: [(1007i64, true)].into_iter().collect(), persp_cache: HashMap::new(), rng }
+        Builder { atlases, sprites: Vec::new(), spawn_order: 0.0, enter_channel: 0.0, parent_groups: Vec::new(), secret_slots: 0, user_slots: 0, secret_done: Vec::new(), user_done: Vec::new(), beasts: Vec::new(), glow_keys: HashSet::new(), next_object_id: 0, legacy_color_level: false, is_editor: false, ldm: false, show_glow: true, portal_guide: true, orb_guide: true, group_sprites: BTreeMap::new(), emitters: Vec::new(), pad_emitters: false, lists: SpriteLists::default(), prev_pad_emitter: None, color_channel_sprites: BTreeMap::new(), channel_blending: [(1007i64, true)].into_iter().collect(), persp_cache: HashMap::new(), rng }
     }
 
     /// The particle emitter of the pads that have one (`_spawnObject`'s pad branch): it only matters to the sprite world as a
@@ -232,6 +248,13 @@ impl<'a> Builder<'a> {
         let (wx, wy) = (o.x * 2.0, o.y * 2.0);
         let mut e = Sprite::new("", "__pad_emitter__", wx + off_x, T - wy + off_y);
         e.set_flag("_isEmitter", true);
+        let vert = rot_deg == 90.0 || rot_deg == 270.0;
+        let (min_a, max_a, gx, gy) = if upside_down { (60.0, 120.0, 0.0, 500.0) } else if rot_deg == 90.0 { (-30.0, 30.0, 500.0, 0.0) } else if rot_deg == 270.0 { (150.0, 210.0, -500.0, 0.0) } else { (255.0, 285.0, 0.0, -500.0) };
+        let tint = match id { 35 => 0xffcc00, 67 => 0x00ffff, 1332 => 0xff3344, 140 => 0xff33aa, 3005 => 0xa833ff, _ => 0xffffff };
+        let pad_w = def.get_num("gridW").unwrap_or(1.0) * 60.0;
+        e.set_flag("_padEmitter", true);
+        e.set_num("_padMinA", min_a); e.set_num("_padMaxA", max_a); e.set_num("_padGx", gx); e.set_num("_padGy", gy);
+        e.set_num("_padW", pad_w); e.set_flag("_padVert", vert); e.set_num("_padTint", tint as f64); e.set_num("_padCol1", o.color1.unwrap_or(0) as f64); e.set_num("_padOx", off_x); e.set_num("_padOy", off_y);
         let gids: Vec<f64> = if o.groups.is_empty() { Vec::new() } else { o.groups.split('.').map(crate::js::to_number).filter(|n| *n > 0.0).collect() };
         let si = self.sprites.len();
         if !gids.is_empty() {
@@ -266,6 +289,7 @@ impl<'a> Builder<'a> {
 
     /// `_applyVisualProps(scene, sprite, frameName, objectData, colorData)`; `rot` is `objectData.rot` (children pass their own).
     fn apply_visual_props(&mut self, si: usize, frame_name: &str, o: &LevelObject, rot: f64, color: Option<&Json>) {
+        if !self.is_editor && o.id.unwrap_or(0) != 2065 && o.raw.get("135").map(|s| s.as_str()).unwrap_or("0") == "1" { self.sprites[si].set_flag("_hide135", true); }
         let info = self.atlases.find(frame_name);
         let pixel_sheet_scale = if matches!(info, Some(("PixelSheet_01-hd", _))) { 0.5 } else { 1.0 };
         let (mut ox, mut oy) = match info {
@@ -331,7 +355,7 @@ impl<'a> Builder<'a> {
     fn add_visual_sprite(&mut self, si: usize, def: Option<&Json>, portal_front: bool) {
         let s = &mut self.sprites[si];
         if let Some(d) = def {
-            if d.get_str("blend") == Some("additive") { s.blend = ADD; s.set_num("_eeLayer", 0.0); return; }
+            if d.get_str("blend") == Some("additive") { s.blend = SADD; s.set_num("_eeLayer", 0.0); return; }
         }
         if portal_front { s.set_num("_eeLayer", 2.0); }
         else if def.map_or(false, |d| d.get_num("z").map_or(false, |z| z < 0.0)) { s.set_num("_eeLayer", 0.0); }
@@ -377,7 +401,7 @@ impl<'a> Builder<'a> {
         s.set_num("_eeOrigAlpha", a);
         s.set_num("_eeLayer", 0.0);
         s.set_flag("_eeIsGlowSprite", true);
-        s.visible = !self.ldm; // `_isGlowVisible()`
+        s.visible = !self.ldm && self.show_glow; // `_isGlowVisible()`
         if let Some(wx) = world_x { s.set_num("_eeWorldX", wx); s.set_num("_eeBaseY", y); }
         Some(gi)
     }
@@ -423,6 +447,8 @@ impl<'a> Builder<'a> {
 
     fn add_to_section(&mut self, si: usize) {
         let s = &mut self.sprites[si];
+        s.set_num("_eeEnterChannel", self.enter_channel);
+        if !self.parent_groups.is_empty() { s.props.insert("_eeParentGroups", Val::Arr(self.parent_groups.clone())); }
         let wx = s.num("_eeWorldX").unwrap_or(f64::NAN);
         let idx = 0f64.max((or0(wx) / 400.0).floor());
         s.set_num("_eeSectionIndex", idx);
@@ -430,7 +456,36 @@ impl<'a> Builder<'a> {
         self.spawn_order += 1.0;
     }
 
-    fn register_animated(&mut self, si: usize, d: &Json) {
+    fn register_trig_anim(&mut self, si: usize, o: &LevelObject) -> bool {
+        let name = self.sprites[si].frame.clone();
+        let Some(stem) = name.strip_suffix(".png") else { return false };
+        let Some(us) = stem.rfind('_') else { return false };
+        let (base, num) = (&stem[..us], &stem[us + 1..]);
+        if num.len() != 3 || !num.bytes().all(|b| b.is_ascii_digit()) { return false; }
+        let mut frames = Vec::new();
+        for i in 1..200 {
+            let f = format!("{}_{:03}.png", base, i);
+            if self.atlases.find(&f).is_none() { break; }
+            frames.push(f);
+        }
+        if frames.len() < 2 { return false; }
+        let speed = if o.raw.get("122").map(|v| v.as_str()) == Some("1") {
+            let v = crate::js::parse_float(o.raw.get("107").map(|v| v.as_str()).unwrap_or("1")).unwrap_or(f64::NAN).abs();
+            if v != 0.0 && !v.is_nan() { v } else { 1.0 }
+        } else { 1.0 };
+        self.lists.trig_anim.push(si);
+        let s = &mut self.sprites[si];
+        s.props.insert("_animFrames", Val::List(frames));
+        s.set_num("_trigAnimFrameTime", 0.05 / speed);
+        s.set_flag("_trigAnimPlaying", false);
+        s.set_num("_trigAnimT", 0.0);
+        s.set_num("_trigAnimIdx", -1.0);
+        s.set_flag("_cropHidden", true);
+        true
+    }
+
+    fn register_animated(&mut self, si: usize, d: &Json, o: &LevelObject) {
+        if !self.is_editor && o.raw.get("123").map(|v| v.as_str()) == Some("1") && self.register_trig_anim(si, o) { return; }
         let Some(frames) = d.get("animFrames").and_then(Json::arr) else { return };
         if frames.is_empty() { return; }
         let interval = match d.get_num("animInterval") { Some(v) if v != 0.0 => v, _ => 100.0 };
@@ -453,6 +508,8 @@ impl<'a> Builder<'a> {
     /// Spawns the sprites of one (non-trigger) level object.
     pub fn spawn(&mut self, o: &LevelObject) -> std::ops::Range<usize> {
         let start = self.sprites.len();
+        self.enter_channel = o.raw.get("343").and_then(|v| crate::js::parse_int(v)).unwrap_or(0) as f64;
+        self.parent_groups = o.raw.get("274").map(|v| v.split('.').map(crate::js::to_number).filter(|n| *n > 0.0).collect()).unwrap_or_default();
         let id = o.id.unwrap_or(0);
         let def = match def_of(id) { Some(d) => d, None => { self.next_object_id += 1; return start..start; } };
         let linked = self.next_object_id;
@@ -556,7 +613,7 @@ impl<'a> Builder<'a> {
             let orig = def.get_num("alpha").unwrap_or(1.0);
             s.set_num("_eeOrigAlpha", orig);
             if orig != 1.0 { s.set_alpha(orig); }
-            if ty == "dblock" || matches!(id, 1813 | 1829 | 1859) { s.set_flag("_eeEditorOnly", true); s.visible = self.is_editor; }
+            if ty == "dblock" || matches!(id, 1813 | 1829 | 1859 | 2069 | 3645) { s.set_flag("_eeEditorOnly", true); s.visible = self.is_editor; }
         }
         if is_saw_id {
             let decorative = ty == "deco" && frame_name.contains("sawblade");
@@ -580,7 +637,7 @@ impl<'a> Builder<'a> {
         reg.object(&mut self.sprites[si]);
         if let Some(g) = &reg.obj_gids { if !g.is_empty() { self.sprites[si].props.insert("_eeGroups", Val::Arr(g.iter().map(|v| *v as f64).collect())); } }
         { let (wx, by) = (self.sprites[si].num("_eeWorldX").unwrap_or(f64::NAN), self.sprites[si].num("_eeBaseY").unwrap_or(f64::NAN)); if reg.obj_gids.as_ref().map_or(false, |g| !g.is_empty()) { self.reg_groups(&reg, si, wx, by); } }
-        self.register_animated(si, def);
+        self.register_animated(si, def, o);
         // the pad sprite links to the emitter of the most recent collider (not necessarily its own: the original creates sprites before colliders)
         if ty == "pad" { if let Some(e) = self.prev_pad_emitter { self.sprites[si].set_num("_padEmitter", e as f64); } }
 
@@ -754,10 +811,11 @@ impl Reg {
             let spr_hsv = if self.has_detail && ch == self.col2 && self.col2 != col1 { self.hsv2 } else if ch == col1 { self.hsv1 } else { None };
             if ch == 1012.0 && col1 > 0.0 && col1 != 1012.0 { s.set_flag("_eeLighter", true); ch = col1; }
             s.set_num("_eeColorChannel", ch);
+            s.set_flag("_eeIsDetail", self.has_detail && ch == self.col2 && self.col2 != col1);
             if let Some(h) = spr_hsv { s.props.insert("_eeHsv", Val::Arr(vec![h.h, h.s, h.v, h.s_add as u8 as f64, h.v_add as u8 as f64])); }
             if s.num("_eeBaseBlend").is_none() { let b = s.blend as f64; s.set_num("_eeBaseBlend", b); }
             if s.num("_eeLayerBase").is_none() { s.set_num("_eeLayerBase", self.depth_base); }
-            if blending.get(&(ch as i64)).copied().unwrap_or(false) || (ch >= 1005.0 && ch <= 1007.0) { s.blend = ADD; s.set_flag("_eeChannelAdditive", true); }
+            if blending.get(&(ch as i64)).copied().unwrap_or(false) || (ch >= 1005.0 && ch <= 1007.0) { s.blend = SADD; s.set_flag("_eeChannelAdditive", true); }
             if force_parent && s.num("_SawColor").is_none() { s.set_num("_SawColor", ch); }
             return Some(ch);
         }
@@ -848,8 +906,8 @@ impl<'a> Builder<'a> {
             let mut cdy = cd.get_num("dy").unwrap_or(0.0) * psy;
             let auto_dx = persp.as_ref().and_then(|p| p.get(&ci)).copied();
             if cd.get("localDx").is_some() || cd.get("localDy").is_some() || auto_dx.is_some() {
-                let mut ldx = auto_dx.unwrap_or_else(|| or0(cd.get_num("localDx").unwrap_or(0.0))) * psx;
-                let mut ldy = or0(cd.get_num("localDy").unwrap_or(0.0)) * psy;
+                let mut ldx = auto_dx.unwrap_or_else(|| or0(cd.get_num("localDx").unwrap_or(0.0)));
+                let mut ldy = or0(cd.get_num("localDy").unwrap_or(0.0));
                 if o.flip_x { ldx = -ldx; }
                 if o.flip_y { ldy = -ldy; }
                 let (cs_x, cs_y) = gd_object_scale(o);
@@ -873,13 +931,20 @@ impl<'a> Builder<'a> {
             }
             // `childVisualDef`: the child's own flags, with `can_color` falling back to the parent's for black children
             let black_child = cd.get_bool("black") == Some(true) || cd.get_num("tint") == Some(0.0);
-            let child_can_color: Option<bool> = if black_child { cd.get_bool("can_color").or(def.get_bool("can_color")) } else { cd.get_bool("can_color") };
-            self.apply_visual_props_child(ci_s, &cframe, o, crot, cd, child_can_color);
+            let child_can_color: Option<bool> = if black_child { cd.get_bool("can_color").or(def.get_bool("can_color")) } else { cd.get_bool("can_color").or(if def.get_str("frame") == Some("none") && cd.get_bool("audioScale") == Some(true) { def.get_bool("can_color") } else { None }) };
+            let child_rot_def = or0(cd.get_num("rot").unwrap_or(0.0));
+            let quarter = m_round(child_rot_def / 90.0);
+            let swapped;
+            let o_child = if quarter % 2.0 != 0.0 && (child_rot_def - quarter * 90.0).abs() < 0.01 && gd_object_warp(o) == 0.0 {
+                let (psx2, psy2) = gd_object_scale(o);
+                if psx2 != psy2 { let mut c = o.clone(); c.scale_x = psy2; c.scale_y = psx2; swapped = c; &swapped } else { o }
+            } else { o };
+            self.apply_visual_props_child(ci_s, &cframe, o_child, crot, cd, child_can_color);
             self.sprites[ci_s].set_flag("_cantColor", cd.get_bool("Cant_Color") == Some(true));
-            self.register_animated(ci_s, cd);
-            if cd.get_bool("can_color") == Some(true) { self.sprites[ci_s].set_flag("_canColor", true); }
-            let show_guide = if cd.get_bool("portalGuide") == Some(true) { !self.is_editor } else { true };
-            let show_guide2 = if cd.get_bool("orbGuide") == Some(true) { !self.is_editor } else { true };
+            self.register_animated(ci_s, cd, o);
+            if child_can_color == Some(true) { self.sprites[ci_s].set_flag("_canColor", true); }
+            let show_guide = if cd.get_bool("portalGuide") == Some(true) { !self.is_editor && self.portal_guide } else { true };
+            let show_guide2 = if cd.get_bool("orbGuide") == Some(true) { !self.is_editor && self.orb_guide } else { true };
             self.sprites[ci_s].visible = show_guide && show_guide2;
             if cd.get_bool("portalGuide") == Some(true) { self.sprites[ci_s].set_flag("_eePortalGuide", true); }
             if cd.get_bool("orbGuide") == Some(true) { self.sprites[ci_s].set_flag("_eeOrbGuide", true); }
@@ -888,7 +953,7 @@ impl<'a> Builder<'a> {
                 s.scale_x = 0.1; s.scale_y = 0.1;
                 s.set_alpha(0.9);
                 s.set_flag("_eeAudioScale", true);
-                if cd.get_bool("can_color") == Some(true) { s.set_flag("_eeAudioTintable", true); }
+                if child_can_color == Some(true) { s.set_flag("_eeAudioTintable", true); }
                 self.lists.audio_scale.push(ci_s);
             }
             if cd.get_bool("audioPulse") == Some(true) { self.lists.audio_pulse.push(ci_s); }
@@ -899,11 +964,11 @@ impl<'a> Builder<'a> {
                 let s = &mut self.sprites[ci_s];
                 s.set_num("_eeLayer", 1.0);
                 s.set_flag("_eeBehindParent", true);
-                if child_blend == Some("additive") { s.blend = ADD; }
+                if child_blend == Some("additive") { s.blend = SADD; }
             } else {
                 // `_addVisualSprite(childSprite, childVisualSource)`: the source is the child's flags + the fallback blend
                 let s = &mut self.sprites[ci_s];
-                if child_blend == Some("additive") { s.blend = ADD; s.set_num("_eeLayer", 0.0); }
+                if child_blend == Some("additive") { s.blend = SADD; s.set_num("_eeLayer", 0.0); }
                 else if cd.get_bool("portalGuide") == Some(true) { s.set_num("_eeLayer", 2.0); }
                 else if child_z < 0.0 { s.set_num("_eeLayer", 0.0); }
                 else { s.set_num("_eeLayer", 1.0); }
@@ -1075,7 +1140,7 @@ impl<'a> Builder<'a> {
         s.set_num("_eeOrigAlpha", a);
         s.set_num("_eeLayer", 0.0);
         s.set_flag("_eeIsGlowSprite", true);
-        s.visible = !self.ldm;
+        s.visible = !self.ldm && self.show_glow;
         s.set_num("_eeWorldX", world_x);
         s.set_num("_eeBaseY", y);
         self.add_to_section(gi);
@@ -1127,11 +1192,15 @@ impl Sprite {
         let mut hex = hex;
         if self.flag("_eeLighter") { hex = lighter_hex(hex); }
         if let Some(Val::Arr(h)) = self.props.get("_eeHsv") {
+            let (cin, cout) = self.hsv_cache.get();
+            if cin == hex { return Some(cout); }
+            let hin = hex;
             let hsv = crate::colors::Hsv { h: h[0], s: h[1], v: h[2], s_add: h[3] != 0.0, v_add: h[4] != 0.0 };
             let hx = hex as i64;
             let shifted = crate::colors::apply_channel_hsv(crate::colors::Rgb { r: ((hx >> 16) & 255) as f64, g: ((hx >> 8) & 255) as f64, b: (hx & 255) as f64 }, Some(hsv));
             let clamp = |v: f64| 0f64.max(255f64.min(crate::physics::js_round(v))) as i64;
             hex = ((clamp(shifted.r) << 16) | (clamp(shifted.g) << 8) | clamp(shifted.b)) as f64;
+            self.hsv_cache.set((hin, hex));
         }
         Some(hex)
     }
@@ -1353,7 +1422,7 @@ impl<'a> Builder<'a> {
                                 s.set_flag("_blackDefault", can && !(o.color1.map_or(false, |c| c > 0)));
                             }
                         }
-                        let ldm = self.ldm;
+                        let ldm = self.ldm || !self.show_glow;
                         { let s = &mut self.sprites[gi]; s.blend = ADD; s.set_alpha(0.425); s.set_num("_eeLayer", 0.0); s.set_flag("_eeIsGlowSprite", true); s.visible = !ldm; s.set_num("_eeWorldX", world_x); s.set_num("_eeBaseY", base_y); }
                         let a = self.sprites[gi].alpha;
                         self.sprites[gi].set_num("_eeOrigAlpha", a);

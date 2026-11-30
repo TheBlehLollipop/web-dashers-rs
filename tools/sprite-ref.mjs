@@ -8,7 +8,7 @@ const root = new URL("..", import.meta.url).pathname;
 export async function makeRecorder() {
   const H = await load();
   const { ctx } = H;
-  vm.runInContext('var S = 1; var E = 0; var fs = 1000; var gs = 1001; var screenHeight = 640;', ctx);
+  vm.runInContext('var S = 28; var E = 0; var fs = 1000; var gs = 1001; var screenHeight = 640;', ctx);
   vm.runInContext(fs.readFileSync(root + "ref/assets/scripts/core/triggers.js", "utf8") + "\nthis.Easing = Easing; this.ColorManager = ColorManager;", ctx);
   const cfg = fs.readFileSync(root + "ref/assets/scripts/utils/config.js", "utf8");
   const a0 = cfg.indexOf("const atlasList = ["), a1 = cfg.indexOf('const CUSTOM_CUBE_KEY');
@@ -17,11 +17,12 @@ export async function makeRecorder() {
   // atlases as Phaser builds them from the JSON files
   const atlases = {};
   for (const f of fs.readdirSync(root + "ref/assets/sheets").filter((n) => n.endsWith(".json") && !/AnimDesc/.test(n))) {
-    const j = JSON.parse(fs.readFileSync(root + "ref/assets/sheets/" + f, "utf8"));
+    const jsOwn = root + "ref/assets/sheets-js/" + f;
+    const j = JSON.parse(fs.readFileSync(fs.existsSync(jsOwn) ? jsOwn : root + "ref/assets/sheets/" + f, "utf8"));
     let frames = j.frames;
     if (!frames && j.textures) frames = j.textures.flatMap((t) => t.frames); // TexturePacker multi-atlas files
     if (Array.isArray(frames)) frames = Object.fromEntries(frames.map((fr) => [fr.filename, fr]));
-    atlases[f.replace(/\.json$/, "")] = frames || {};
+    atlases[f.replace(/\.json$/, "").replace(/^PixelSheet_01$/, "PixelSheet_01-hd")] = frames || {};
   }
   const frameObj = (name, d) => {
     const ss = d.spriteSourceSize || { x: 0, y: 0, w: d.frame.w, h: d.frame.h };
