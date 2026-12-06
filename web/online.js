@@ -6,7 +6,7 @@
   // The Web Dashers GD proxies (the same ones the original uses): `POST <host>/<page>.php` and `GET <host>/audio-proxy?url=<song url>`.
   // The last resort is our own Vercel proxy (`<proxy>/?url=<target>`, source "gd-proxy-vercel/api/proxy.js"). boomlings answers Cloudflare
   // Workers with a 403 and sometimes a block page, so a host that does not answer with real data is skipped.
-  const HOSTS = ["https://wd-gd-proxy.vercel.app", "https://gd-proxy.webdashers.workers.dev"];
+  const HOSTS = ["https://wd-gd-proxy-va.onrender.com", "https://wd-gd-proxy.vercel.app", "https://gd-proxy.webdashers.workers.dev"];
   const PROXY = "https://agile-charcoal-cgr3w08-theblehlollipops-projects.vercel.app/?url=";
   const blocked = (t) => /^\s*</.test(t) || /^error code/i.test(t);
   const GD = "https://www.boomlings.com/database/";
