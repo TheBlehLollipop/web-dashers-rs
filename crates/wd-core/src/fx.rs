@@ -272,12 +272,12 @@ impl Game {
         let mut fx_ = initial_x + move_x;
         let mut fy = initial_y + move_y;
         let mut has_rot = false;
-        let mut frot = init_rot.unwrap_or(0.0);
+        let mut rot_add = 0.0;
         for g in &ids {
             let Some(rd) = self.trig.rotations.get(g).cloned() else { continue };
             if rd.total_rad == 0.0 { continue; }
             has_rot = true;
-            if !rd.lock_rotation { frot += rd.total_rad; }
+            if !rd.lock_rotation { rot_add += rd.total_rad; }
             if rd.center > 0 {
                 let (cx, cy) = self.center_cached(rd.center);
                 let (dx, dy) = (fx_ - cx, fy - cy);
@@ -291,15 +291,14 @@ impl Game {
         if !beast {
             let (mut vx, mut vy) = (vis_x0, vis_y0);
             if has_rot && (vx != 0.0 || vy != 0.0) {
-                let d_rot = frot - init_rot.unwrap_or(0.0);
-                let (c, sn) = (crate::jsmath::cos(d_rot), crate::jsmath::sin(d_rot));
+                let (c, sn) = (crate::jsmath::cos(rot_add), crate::jsmath::sin(rot_add));
                 let rvx = vx * c - vy * sn;
                 vy = vx * sn + vy * c;
                 vx = rvx;
             }
             s.x = fx_ + vx;
             s.y = fy + vy;
-            if has_rot { s.rotation = frot; }
+            if has_rot { s.rotation = init_rot.unwrap_or(0.0) + rot_add; }
         }
         s.set_num("_eeWorldX", fx_);
         s.set_num("_eeBaseY", fy);
@@ -331,13 +330,8 @@ impl Game {
     }
 
     /// the sprite loop of `_applyGroupTransforms`
-    pub(crate) fn apply_sprite_group_transforms(&mut self, groups: &[i64]) {
+    pub(crate) fn apply_sprite_group_transforms(&mut self, order: Vec<usize>) {
         if self.fx.sprites.is_empty() { return; }
-        let mut seen = std::collections::BTreeSet::new();
-        let mut order: Vec<usize> = Vec::new();
-        for g in groups {
-            if let Some(list) = self.trig.group_anchors.get(g) { for &si in list { if seen.insert(si) { order.push(si); } } }
-        }
         for si in order { self.apply_sprite_transform(si); }
     }
 
@@ -584,18 +578,27 @@ impl Game {
 
     // ---- alpha (group opacity) ----
     /// the sprite half of `stepAlphaTriggers`, run after the tweens advanced
-    pub fn apply_alpha(&mut self, changed_by_tween: bool) {
-        let mut changed = self.fx.alpha_force || self.fx.alpha_applied_gen != self.fx.opacity_gen || changed_by_tween;
+    /// `stepAlphaTriggers`' application half: `touched` are the groups whose opacity a tween changed this step. Only those groups'
+    /// sprites are redone unless something forces everything (a reset, a new opacity table, a glow multiplier change).
+    pub fn apply_alpha(&mut self, touched: &[i64]) {
+        let mut changed = self.fx.alpha_force || self.fx.alpha_applied_gen != self.fx.opacity_gen || !touched.is_empty();
+        let mut everything = self.fx.alpha_force || self.fx.alpha_applied_gen != self.fx.opacity_gen;
         let glow = self.fx.glow_multiplier;
-        if self.fx.alpha_applied_glow != Some(glow) { changed = true; }
+        if self.fx.alpha_applied_glow != Some(glow) { changed = true; everything = true; }
         if !changed { return; }
         self.fx.alpha_force = false;
         self.fx.alpha_applied_gen = self.fx.opacity_gen;
         self.fx.alpha_applied_glow = Some(glow);
-        let groups: Vec<(i64, f64)> = self.trig.group_opacity.iter().filter(|(k, _)| **k > 0).map(|(k, v)| (*k, *v)).collect();
-        for (gid, op) in groups {
+        let pending: Vec<i64> = if everything { self.trig.group_opacity.keys().copied().filter(|k| *k > 0).collect() } else { touched.to_vec() };
+        for gid in pending {
             let list = match self.fx.group_sprites.get(&gid) { Some(l) => l.clone(), None => continue };
             for si in list {
+                let mut op = match self.trig.group_opacity.get(&gid) { Some(v) => *v, None => continue };
+                if !everything {
+                    let mut top = -1i64;
+                    for g in &self.fx.ids[si] { if *g > top && self.trig.group_opacity.contains_key(g) { top = *g; } }
+                    if top >= 0 { op = self.trig.group_opacity[&top]; }
+                }
                 let s = &mut self.fx.sprites[si];
                 if !s.active || s.flag("_eeActive") { continue; }
                 let base = s.num("_eeOrigAlpha").unwrap_or(1.0);

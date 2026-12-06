@@ -40,6 +40,8 @@ pub struct Collider {
     pub pad_id: Option<i64>,
     pub orb_id: Option<i64>,
     pub multi_activate: bool,
+    pub toggle_target: i64,
+    pub toggle_activate: bool,
     pub free_mode: bool,
     pub flip_y: bool,
     pub orb_rotation: Option<f64>,
@@ -62,7 +64,7 @@ impl Collider {
             hypo_a: (0.0, 0.0), hypo_b: (0.0, 0.0), right_a: (0.0, 0.0), slope_solid_below: true,
             slope_type: None, gd_solid_above: false, gd_wall_on_left: false, hitbox_radius: None, particle_color: None,
             portal_x: None, portal_y: None, teleport_target_x: None, teleport_target_y: None, teleport_y_offset: None,
-            pad_id: None, orb_id: None, multi_activate: false, free_mode: false, flip_y: false, orb_rotation: None, coin_id: None, speed_value: None,
+            pad_id: None, orb_id: None, multi_activate: false, toggle_target: 0, toggle_activate: false, free_mode: false, flip_y: false, orb_rotation: None, coin_id: None, speed_value: None,
             speed_id: None, base_x: 0.0, base_y: 0.0, base_rotation_degrees: 0.0, placeholder: false,
         }
     }
@@ -343,6 +345,10 @@ pub fn spawn_colliders(o: &LevelObject) -> Option<Vec<Collider>> {
         c.orb_id = o.id;
         c.flip_y = o.flip_y;
         c.multi_activate = raw(o, "99").map(|s| s.as_str()) == Some("1");
+        if o.id == Some(3644) {
+            c.toggle_target = raw(o, "51").and_then(|s| crate::js::parse_int(s)).unwrap_or(0);
+            c.toggle_activate = raw(o, "56").map(|s| s.as_str()) == Some("1");
+        }
         c.orb_rotation = Some(rot);
         out.push(c.register());
     } else if def.ty == Some("coin") {

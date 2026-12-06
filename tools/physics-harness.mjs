@@ -45,7 +45,13 @@ this.tpOffset = ({ ${src.slice(tp, tpEnd).trim()} })._getTeleportPortalYOffset;
 `, ctx);
   vm.runInContext(src.slice(src.indexOf("window.LevelObject = class LevelObject")), ctx);
   // player.js (re-declares nothing from level.js)
-  vm.runInContext(read("core/player.js") + "\nthis.PlayerObject = PlayerObject; this.PlayerState = PlayerState;", ctx);
+  // Upstream bug: the dashing S-block reach test reads rotatedLeft/Right/Top/Bottom, which are only declared further down inside
+  // `if (_broadPhaseHit)`, so the original throws a ReferenceError there. The port implements what it clearly means (the same
+  // rotated bounds as the normal broad phase), so the original is patched the same way for the comparison.
+  let playerSrc = read("core/player.js");
+  const reach = "!(pieceWidth + _broadSize <= rotatedLeft) && !(pieceWidth - _broadSize >= rotatedRight) && !(playersY + _broadSize + _sReach <= rotatedTop) && !(playersY - _broadSize - _sReach >= rotatedBottom)";
+  if (playerSrc.includes(reach)) playerSrc = playerSrc.replace(reach, "!(pieceWidth + _broadSize <= gameObj.x - rotatedHalfWidth) && !(pieceWidth - _broadSize >= gameObj.x + rotatedHalfWidth) && !(playersY + _broadSize + _sReach <= gameObj.y - rotatedHalfHeight) && !(playersY - _broadSize - _sReach >= gameObj.y + rotatedHalfHeight)");
+  vm.runInContext(playerSrc + "\nthis.PlayerObject = PlayerObject; this.PlayerState = PlayerState;", ctx);
   // the physics step of game-scene.js, taken verbatim
   const gs = read("core/game-scene.js");
   const q0 = gs.indexOf("  _quantizeDelta("), q1 = gs.indexOf("  update(_0x54fa47, deltaTime) {");
@@ -108,6 +114,7 @@ this.tpOffset = ({ ${src.slice(tp, tpEnd).trim()} })._getTeleportPortalYOffset;
     ty: (c) => TYPES.indexOf(c.type), x: (c) => c.x, y: (c) => c.y, w: (c) => c.w, h: (c) => c.h, rotation_degrees: (c) => c.rotationDegrees,
     hitbox_radius: (c) => c.hitbox_radius, act_main: (c) => !!c._activatedByPlayer?.main, act_dual: (c) => !!c._activatedByPlayer?.dual, activated: (c) => !!c.activated,
     objid: (c) => c.objid, uid: (c) => c.uid, id: (c) => c.padId ?? c.orbId ?? c.speedId ?? c.coinId, multi_activate: (c) => !!c.multiActivate,
+    toggle_target: (c) => (c.orbId === 3644 ? parseInt(c._raw?.[51] ?? c._raw?.['51'] ?? 0, 10) : 0), toggle_activate: (c) => c.orbId === 3644 && String(c._raw?.[56] ?? c._raw?.['56'] ?? '0') === '1',
     free_mode: (c) => !!c.freeMode, flip_y: (c) => !!c.flipY, orb_rotation: (c) => c.orbRotation ?? 0, speed_value: (c) => c.speedValue, teleport_target_x: (c) => c.teleportTargetX, teleport_target_y: (c) => c.teleportTargetY,
     portal_x: (c) => c.portalX, portal_y: (c) => c.portalY, dash_hold_main: (c) => c._dashHoldTicksByPlayer?.main ?? 0, dash_hold_dual: (c) => c._dashHoldTicksByPlayer?.dual ?? 0,
     slope_angle_deg: (c) => c.slopeAngleDeg, slope_dir: (c) => c.slopeDir, slope_is_filled: (c) => !!c.slopeIsFilled, slope_flip_y: (c) => !!c.slopeFlipY,
@@ -158,6 +165,7 @@ this.tpOffset = ({ ${src.slice(tp, tpEnd).trim()} })._getTeleportPortalYOffset;
       setFlyMode: (...args) => log("fly:" + JSON.stringify(args)),
       _portalFreeMode: vals["e.portal_free_mode"] !== 0,
       setPortalFreeMode(on) { this._portalFreeMode = !!on; if (this._portalFreeMode && (vals["e.fly_ground_active"] !== 0 || !Number.isNaN(vals["e.fly_ceiling_y"]) || !Number.isNaN(vals["e.fly_camera_target"]))) log("fly:[false,0]"); },
+      _activateToggleOrb: (orb) => log('toggleOrb:' + parseInt(orb._raw?.[51] ?? orb._raw?.['51'] ?? 0, 10) + ':' + (String(orb._raw?.[56] ?? orb._raw?.['56'] ?? '0') === '1' ? 1 : 0)),
       tryCollectSecretCoin: () => vals["e.try_collect_secret"] !== 0, tryCollectUserCoin: () => vals["e.try_collect_user"] !== 0, _coinSprites: [], _orbSprites: [],
     };
     for (const k of ["_syncModeIcons", "setCubeVisible", "setShipVisible", "setBallVisible", "setWaveVisible", "setBirdVisible", "setSwingVisible", "setSpiderVisible", "setRobotVisible", "_playPortalShine", "_orbpadHitEffect",

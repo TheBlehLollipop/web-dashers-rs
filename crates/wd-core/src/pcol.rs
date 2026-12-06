@@ -58,6 +58,8 @@ col_slots! {
     pub uid: f64 = 0.0,
     pub id: Option<f64> = None,
     pub multi_activate: bool = false,
+    pub toggle_target: f64 = 0.0,
+    pub toggle_activate: bool = false,
     pub free_mode: bool = false,
     pub flip_y: bool = false,
     pub orb_rotation: f64 = 0.0,
@@ -307,6 +309,7 @@ impl<'a> Sim<'a> {
                 }
             }
         }
+        let step_dash_press = if self.p.is_dashing { self.p.dash_y_velocity.abs() } else { 0.0 };
         let mut next_i = 0usize;
         loop {
             self.apply_replace(cols);
@@ -345,6 +348,10 @@ impl<'a> Sim<'a> {
             if !broad_hit && ty == T_SLOPE && self.was_holding_ship_head_slope(&cols[i], piece_width) { broad_hit = true; }
             if !broad_hit && ty == T_TELEPORT {
                 broad_hit = self.touching_portal(&cols[i], piece_width, players_y, broad_size, Some((previous_world_x, previous_world_y)));
+            }
+            if !broad_hit && ty == T_SBLOCK && self.p.is_dashing {
+                let reach = self.p.dash_y_velocity.abs() + 2.0;
+                broad_hit = !(piece_width + broad_size <= rl) && !(piece_width - broad_size >= rr) && !(players_y + broad_size + reach <= rt) && !(players_y - broad_size - reach >= rb);
             }
             if !broad_hit { continue; }
             let is_pc = is_portal(ty) || ty == T_SPEED;
@@ -555,12 +562,12 @@ impl<'a> Sim<'a> {
                             self.set_activated(&mut cols[i], true);
                             orb_input_consumed_this_step = true;
                             self.consume_orb_activation_input();
-                            let dash_angle = cols[i].orb_rotation;
-                            let dash_rad = dash_angle * std::f64::consts::PI / 180.0;
-                            let max_sin = m::sin(70.0 * std::f64::consts::PI / 180.0);
-                            let raw_sin = -m::sin(dash_rad);
-                            let dash_sin = (-max_sin).max(max_sin.min(raw_sin));
-                            let dash_vel_y = dash_sin * 18.0;
+                            let dash_rad = cols[i].orb_rotation * std::f64::consts::PI / 180.0;
+                            let max_dash_angle = 70.0 * std::f64::consts::PI / 180.0;
+                            let forward_angle = m::atan2(m::sin(dash_rad), m::cos(dash_rad).abs());
+                            let dash_angle = (-max_dash_angle).max(max_dash_angle.min(forward_angle));
+                            let dash_forward = if self.g.player_speed.is_finite() { self.g.player_speed } else { 11.540004 };
+                            let dash_vel_y = -m::tan(dash_angle) * dash_forward;
                             if orb_id == Some(1751.0) {
                                 let flipped = !self.p.gravity_flipped;
                                 self.flip_gravity(flipped, 0.5);
@@ -589,6 +596,11 @@ impl<'a> Sim<'a> {
                         self.set_activated(&mut cols[i], true);
                         orb_input_consumed_this_step = true;
                         self.consume_orb_activation_input();
+                        if orb_id == Some(3644.0) {
+                            self.log.push(format!("toggleOrb:{}:{}", cols[i].toggle_target, cols[i].toggle_activate as u8));
+                            self.mark_orb(cols[i].x, cols[i].y);
+                            continue;
+                        }
                         let fm = self.flip_mod();
                         let mut orb_vel = 0.0;
                         let mut flip_before = false;
@@ -780,18 +792,18 @@ impl<'a> Sim<'a> {
                         self.kill_player();
                         return;
                     }
-                    let land_bot_flag = (self.p.y_velocity <= 0.0 || self.p.on_ground) && (a146 >= bottom || a869 >= bottom);
-                    let land_top_flag = (self.p.y_velocity >= 0.0 || self.p.on_ground) && (a3e7 <= top || a135 <= top);
+                    let land_bot_flag = (self.p.y_velocity <= 0.0 || self.p.on_ground) && (a146 + step_dash_press >= bottom || a869 >= bottom);
+                    let land_top_flag = (self.p.y_velocity >= 0.0 || self.p.on_ground) && (a3e7 - step_dash_press <= top || a135 <= top);
                     let standing = if self.p.gravity_flipped { land_top_flag } else { land_bot_flag };
                     let slope_lead_in = self.p.slope_riding && (if self.p.gravity_flipped { a3e7 <= top + solid_size } else { a146 >= bottom - solid_size });
                     let s_dist = (players_y - players_last_y).abs();
                     let wave_tol = if self.p.is_wave { solid_size - tight } else { 0.0 };
-                    let normal_land_bot = a146 >= bottom && a146 - bottom <= s_dist + gamemode_addition;
+                    let normal_land_bot = a146 + step_dash_press >= bottom && a146 - bottom <= s_dist + gamemode_addition;
                     let coyote_bot = self.p.on_ground && !self.p.slope_riding && self.p.slope_exit_grace == 0.0 && a146 >= bottom && a146 - bottom < solid_size + gamemode_addition;
                     let skip_bot = a146 < bottom && a869 >= bottom;
                     let wave_land_bot = self.p.is_wave && (self.p.y_velocity <= 0.0 || self.p.on_ground) && a146 < bottom && bottom - a146 <= wave_tol;
                     let land_bot = normal_land_bot || coyote_bot || skip_bot || wave_land_bot;
-                    let normal_land_top = a3e7 <= top && top - a3e7 <= s_dist + gamemode_addition;
+                    let normal_land_top = a3e7 - step_dash_press <= top && top - a3e7 <= s_dist + gamemode_addition;
                     let coyote_top = self.p.on_ground && !self.p.slope_riding && self.p.slope_exit_grace == 0.0 && a3e7 <= top && top - a3e7 < solid_size + gamemode_addition;
                     let skip_top = a3e7 > top && a135 <= top;
                     let wave_land_top = self.p.is_wave && (self.p.y_velocity >= 0.0 || self.p.on_ground) && a3e7 > top && a3e7 - top <= wave_tol;
@@ -1114,7 +1126,7 @@ impl Col {
             hitbox_radius: c.hitbox_radius, act_main: false, act_dual: false, activated: c.activated,
             objid: f(c.objid), uid,
             id: f(c.pad_id).or(f(c.orb_id)).or(f(c.speed_id)).or(f(c.coin_id)),
-            multi_activate: c.multi_activate, free_mode: c.free_mode, flip_y: c.flip_y, orb_rotation: c.orb_rotation.unwrap_or(0.0), speed_value: c.speed_value,
+            multi_activate: c.multi_activate, toggle_target: c.toggle_target as f64, toggle_activate: c.toggle_activate, free_mode: c.free_mode, flip_y: c.flip_y, orb_rotation: c.orb_rotation.unwrap_or(0.0), speed_value: c.speed_value,
             teleport_target_x: c.teleport_target_x, teleport_target_y: c.teleport_target_y, portal_x: c.portal_x, portal_y: c.portal_y,
             dash_hold_main: 0.0, dash_hold_dual: 0.0, slope_angle_deg: c.slope_angle_deg, slope_dir: c.slope_dir,
             slope_is_filled: c.slope_is_filled, slope_flip_y: c.slope_flip_y,

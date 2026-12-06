@@ -29,7 +29,7 @@ const levels = fs.readdirSync(root + "ref/assets/levels").filter((f) => f.endsWi
 if (process.env.EXTRA) {
   // synthetic levels with the V2.1 objects (swing portal, spider pad/orb, head blocks, flipped pads/orbs, free-mode portals, rotated spikes)
   const SLOPE_IDS = [289, 291, 299, 305, 315, 321, 324, 326, 333, 337, 363, 366, 369];
-  const IDS = [1, 1, 1, 1829, 1859, 1859, 8, 8, 39, 103, 392, 35, 67, 140, 1332, 3005, 3005, 36, 84, 141, 1022, 1333, 1330, 1594, 3004, 3004, 1704, 1751, 12, 13, 47, 660, 111, 745, 1331, 1933, 1933, 286, 287, 10, 11, 99, 101, 200, 201, 202, 203, ...SLOPE_IDS];
+  const IDS = [3644, 3644, 3644, 1704, 1751, 1829, 1829,1, 1, 1, 1829, 1859, 1859, 8, 8, 39, 103, 392, 35, 67, 140, 1332, 3005, 3005, 36, 84, 141, 1022, 1333, 1330, 1594, 3004, 3004, 1704, 1751, 12, 13, 47, 660, 111, 745, 1331, 1933, 1933, 286, 287, 10, 11, 99, 101, 200, 201, 202, 203, ...SLOPE_IDS];
   const synth = [];
   for (let k = 0; k < 40; k++) {
     const objs = [];
@@ -37,7 +37,7 @@ if (process.env.EXTRA) {
       const id = pick(IDS);
       const rot = rnd() < 0.5 ? 0 : pick([90, 180, 270, 45, 30, -90]);
       const flipY = id >= 35 && id !== 8 && rnd() < 0.5 ? 1 : 0;
-      objs.push(`1,${id},2,${Math.floor(rnd() * 500)},3,${Math.floor(rnd() * 300) + 15},6,${rot},4,${rnd() < 0.2 ? 1 : 0},5,${flipY},111,${rnd() < 0.5 ? 1 : 0},99,${rnd() < 0.3 ? 1 : 0}`);
+      objs.push(`1,${id},2,${Math.floor(rnd() * 500)},3,${Math.floor(rnd() * 300) + 15},6,${rot},4,${rnd() < 0.2 ? 1 : 0},5,${flipY},111,${rnd() < 0.5 ? 1 : 0},99,${rnd() < 0.3 ? 1 : 0},51,${1 + Math.floor(rnd() * 5)},56,${rnd() < 0.5 ? 1 : 0}`);
     }
     const lvl = ctx.parseLevel("kA4,0;" + objs.join(";"));
     const cols = [];

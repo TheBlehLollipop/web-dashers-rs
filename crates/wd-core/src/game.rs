@@ -175,6 +175,7 @@ impl Game {
             if t.touch || t.b.spawn_triggered { continue; }
             if t.x <= target_x { self.execute_toggle_pub(ti); } else { break; }
         }
+        self.settle_group_triggers(target_x);
         self.check_time_warp(target_x, None, None);
         self.check_animation(target_x);
         self.check_pickup(target_x);
@@ -480,6 +481,12 @@ impl Game {
             r
         };
         for (x, y) in orb_hits { self.mark_orb_sprites(x, y); }
+        let toggles: Vec<(i64, bool)> = self.log[from..].iter().filter_map(|l| {
+            let rest = l.strip_prefix("toggleOrb:")?;
+            let (tg, act) = rest.split_once(':')?;
+            Some((tg.parse::<f64>().ok()? as i64, act == "1"))
+        }).collect();
+        for (tg, act) in toggles { self.toggle_group_pub(tg, act); }
         self.consume_mirror_log(from);
         self.e.second_player = false;
         r

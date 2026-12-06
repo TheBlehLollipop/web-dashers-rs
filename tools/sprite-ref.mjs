@@ -30,6 +30,7 @@ export async function makeRecorder() {
   const textures = {
     getFrame: (k, f) => (atlases[k]?.[f] ? frameObj(f, atlases[k][f]) : { name: f, width: 64, height: 64, realWidth: 64, realHeight: 64, customData: {} }),
     exists: (k) => !!atlases[k],
+    on() {}, off() {},
     get: (k) => ({ has: (f) => !!atlases[k]?.[f], get: (f) => (atlases[k]?.[f] ? frameObj(f, atlases[k][f]) : undefined), getFrameNames: () => Object.keys(atlases[k] || {}) }),
   };
   const any = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any), apply: () => any, construct: () => any });

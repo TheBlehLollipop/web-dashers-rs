@@ -105,6 +105,29 @@ window.fetchGdAudio = async function (songUrl, options = {}) {
   }
   throw lastError || new Error("No audio endpoint available");
 };
+window.fetchSongById = async function (songId, options = {}, songUrl = null) {
+  try {
+    const response = await fetch(`https://fetchsongid.lasokar.workers.dev/?id=${encodeURIComponent(songId)}`, options);
+    if (response.ok) return response;
+  } catch (error) {
+    if (error.name === "AbortError") throw error;
+  }
+  if (!songUrl) {
+    const info = await window.fetchGdApi("/getGJSongInfo.php", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: `songID=${encodeURIComponent(songId)}&secret=Wmfd2893gb7`,
+      signal: options.signal
+    });
+    const parts = (await info.text()).split("~|~");
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      if (parts[i] === "10") songUrl = decodeURIComponent(parts[i + 1].trim());
+    }
+  }
+  if (!songUrl && Number(songId) >= 10000000) songUrl = `https://geometrydashfiles.b-cdn.net/music/${songId}.ogg`;
+  if (!songUrl) throw new Error("Song info unavailable");
+  return window.fetchGdAudio(songUrl, options);
+};
 window.currentlevel = [
 	"stereo_madness", // internal level name
 	"Stereo Madness", // proper level name
@@ -476,35 +499,39 @@ const atlasList = [
   "FireSheet_01-hd",
   "Wavesheet",
 ];
+const _staticAtlasFrameCache = new WeakMap();
+const _staticAtlasNames = new Set(atlasList);
+const _playerAtlasPriority = ["GJ_GameSheet03", "GJ_GameSheet", "GJ_GameSheet02", "GJ_GameSheet04", "GJ_GameSheetEditor", "GJ_GameSheetGlow", "GJ_GameSheetIcons", "GJ_WebSheet", "GJ_LaunchSheet", "player_ball_00", "player_dart_00"];
 function getAtlasFrame(scene, frameName) {
-  const _iconKey = iconAtlasKey(frameName);
-  if (_iconKey && scene.textures.exists(_iconKey)) {
-    return scene.textures.get(_iconKey).has(frameName) ? { atlas: _iconKey, frame: frameName } : null;
+  const textures = scene.textures;
+  let cache = _staticAtlasFrameCache.get(textures);
+  if (!cache) {
+    cache = new Map();
+    _staticAtlasFrameCache.set(textures, cache);
+    const invalidate = key => { if (_staticAtlasNames.has(key)) cache.clear(); };
+    textures.on('addtexture', invalidate);
+    textures.on('removetexture', invalidate);
   }
-  if (frameName.startsWith("player_")) {
-    const playerAtlasPriority = ["GJ_GameSheet03", "GJ_GameSheet", "GJ_GameSheet02", "GJ_GameSheet04", "GJ_GameSheetEditor", "GJ_GameSheetGlow", "GJ_GameSheetIcons", "GJ_WebSheet", "GJ_LaunchSheet", "player_ball_00", "player_dart_00"];
-    for (let atlasName of playerAtlasPriority) {
-      if (scene.textures.exists(atlasName)) {
-        if (scene.textures.get(atlasName).has(frameName)) {
-          return {
-            atlas: atlasName,
-            frame: frameName
-          };
-        }
+  const iconKey = iconAtlasKey(frameName);
+  if (iconKey && textures.exists(iconKey)) {
+    return textures.get(iconKey).has(frameName) ? { atlas: iconKey, frame: frameName } : null;
+  }
+  if (cache.has(frameName)) return cache.get(frameName);
+  let result = null;
+  if (frameName.startsWith('player_')) {
+    for (const name of _playerAtlasPriority) {
+      if (textures.exists(name) && textures.get(name).has(frameName)) {
+        result = { atlas: name, frame: frameName }; break;
       }
     }
   }
-  for (let atlasName of atlasList) {
-    if (scene.textures.exists(atlasName)) {
-      if (scene.textures.get(atlasName).has(frameName)) {
-        return {
-          atlas: atlasName,
-          frame: frameName
-        };
-      }
+  if (!result) for (const name of atlasList) {
+    if (textures.exists(name) && textures.get(name).has(frameName)) {
+      result = { atlas: name, frame: frameName }; break;
     }
   }
-  return null;
+  cache.set(frameName, result);
+  return result;
 }
 function addImageToScene(scene, x, y, textureName) {
   let textureInfo = getAtlasFrame(scene, textureName);

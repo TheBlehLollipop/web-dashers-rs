@@ -3,9 +3,9 @@
 // asks the servers (through the same proxies the original uses), turns the answers into JSON for it, and starts a downloaded level.
 (() => {
   const E = window.WD_EVENTS, SECRET = "Wmfd2893gb7";
-  // The proxy of the Geometry Dash web port (its Cloudflare Worker, see "Geometry Dash Webport/server/cloudflare-worker.js"): GET or POST
+  // The proxy of the Geometry Dash web port (a Vercel function, see "gd-proxy-vercel/api/proxy.js"; boomlings answers Cloudflare Workers with a 403): GET or POST
   // `<worker>/?url=<target>` is fetched server side and handed back with CORS headers. It only lets boomlings.com, the GD CDN and Newgrounds through.
-  const PROXY = "https://gd-proxy.theblehlollipop.workers.dev/?url=";
+  const PROXY = "https://agile-charcoal-cgr3w08-theblehlollipops-projects.vercel.app/?url=";
   const GD = "https://www.boomlings.com/database/";
   for (const [n, f] of [["GJ_button02", "GJ_button_02"], ["loadingCircle", "loadingCircle"], ["GJ_square01", "GJ_square01"], ["GJ_square02", "GJ_square02"], ["GJ_square04", "GJ_square04"], ["GJ_square05", "GJ_square05"]]) window.WD_ASSETS.push([n, `../ref/assets/sprites/${f}.png`]);
 
@@ -184,14 +184,21 @@
   const songGet = async (id) => { try { const db = await songDb(); return await new Promise((res) => { const q = db.transaction("songs").objectStore("songs").get(String(id)); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } };
   const songPut = async (id, buf) => { try { const db = await songDb(); db.transaction("songs", "readwrite").objectStore("songs").put(buf, String(id)); } catch (e) {} };
 
+  // download a custom song through the proxy: the file link of its song info, or for the GD music library (ids from 10000000) the CDN file
+  const fetchSong = async (custom) => {
+    let url = "";
+    try { const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`); url = decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]); } catch (e) {}
+    if (!url && Number(custom) >= 10000000) url = `https://geometrydashfiles.b-cdn.net/music/${custom}.ogg`;
+    if (!url) return null;
+    const r = await fetch(PROXY + url);
+    if (!r.ok) return null;
+    const data = await r.arrayBuffer(); songPut(custom, data.slice(0));
+    return data;
+  };
   // a custom song by its Newgrounds id: from the IndexedDB copy, else downloaded through the proxy
   window.__songById = async (custom) => {
     let songData = await songGet(custom);
-    if (!songData) {
-      const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`);
-      const url = decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]);
-      if (url) { const r = await fetch(PROXY + url); if (r.ok) { songData = await r.arrayBuffer(); songPut(custom, songData.slice(0)); } }
-    }
+    if (!songData) songData = await fetchSong(custom);
     return songData;
   };
   // `_playSelectedOnlineLevel`: the level from the saved list when it is there, else downloaded; the song; then the start
@@ -212,11 +219,7 @@
       try {
         if (custom && custom !== "0") {
           songData = await songGet(custom);
-          if (!songData) {
-            const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`);
-            const url = decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]);
-            if (url) { const r = await fetch(PROXY + url); if (r.ok) { songData = await r.arrayBuffer(); songPut(custom, songData.slice(0)); } }
-          }
+          if (!songData) songData = await fetchSong(custom);
         } else { const e = allLevels()[official]; if (e) { const r = await fetch(`../ref/assets/music/${e[4] || String(e[1]).replaceAll(" ", "")}.mp3`); if (r.ok) songData = await r.arrayBuffer(); } }
       } catch (e) { console.warn("song", e); }
       await window.__playOnline({ id: String(l.id), name: l.name, text, songData, offset });

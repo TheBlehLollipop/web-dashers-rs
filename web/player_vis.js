@@ -973,7 +973,7 @@
             const [x, y, ty, id, flags] = a, isPad = ty === 5, isCoin = ty === 7;
             let color;
             if (flags & 2) color = 0xd0d0d0; else if (isCoin) color = 0xffff00;
-            else color = ({ 35: 0xffff00, 36: 0xffff00, 67: 0x00ffff, 84: 0x00ffff, 1022: 0x00ff00, 1330: 0x000000, 1332: 0xff0000, 1333: 0xff0000, 140: 0xff00ff, 141: 0xff00ff, 1704: 0x00ff00, 1751: 0xff00ff })[id];
+            else color = ({ 35: 0xffff00, 36: 0xffff00, 67: 0x00ffff, 84: 0x00ffff, 1022: 0x00ff00, 1330: 0x000000, 1332: 0xff0000, 1333: 0xff0000, 140: 0xff00ff, 141: 0xff00ff, 1704: 0x00ff00, 1751: 0xff00ff, 3644: 0xff8c1a })[id];
             if (color === undefined) color = v.primary();
             v.fx.push({ type: "ring", x, y: T - y, color, max: isPad ? 82 : 68, t: 0, dur: 300 });
           } else if (kind === "tp") {

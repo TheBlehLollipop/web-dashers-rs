@@ -456,11 +456,11 @@ impl Game {
         let mut fx = ix + move_x;
         let mut fy = iy - move_y;
         let mut has_rot = false;
-        let mut frot = irot;
+        let mut rot_add_deg = 0.0;
         for gid in &ids {
             let (total, center, lock) = match self.trig.rotations.get(gid) { Some(r) if r.total_rad != 0.0 => (r.total_rad, r.center, r.lock_rotation), _ => continue };
             has_rot = true;
-            if !lock { frot += total * 180.0 / PI; }
+            if !lock { rot_add_deg += total * 180.0 / PI; }
             if center > 0 {
                 let (cx, cy) = self.center_cached(center);
                 let ccy = 460.0 - cy;
@@ -474,21 +474,97 @@ impl Game {
         let c = &mut self.cols[ci];
         c.x = fx;
         c.y = fy;
-        if has_rot { c.rotation_degrees = frot; }
+        if has_rot { c.rotation_degrees = irot + rot_add_deg; }
         if self.trig.meta[ci].sec != section_index(fx) { self.refresh_collision_section(ci); }
     }
 
     /// `_applyGroupTransforms(groupIds)`: colliders of the groups, in group order, each once.
-    fn apply_group_transforms(&mut self, groups: &[i64]) {
-        let mut seen: BTreeSet<usize> = BTreeSet::new();
-        let mut order: Vec<usize> = Vec::new();
+    /// The order `_applyGroupTransforms` visits objects in: the original merges objects that share the same group list into
+    /// "combos" (sprite combos first, then collider combos, per group) and moves a combo's objects together.
+    fn combo_order(&self, groups: &[i64]) -> (Vec<usize>, Vec<usize>) {
+        let key = |ids: &Vec<i64>| -> String { ids.iter().map(|g| g.to_string()).collect::<Vec<_>>().join(",") };
+        let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+        let mut keys: Vec<(String, i64)> = Vec::new();
         for g in groups {
-            if let Some(list) = self.trig.group_cols.get(g) { for &ci in list { if seen.insert(ci) { order.push(ci); } } }
+            let mut seq: Vec<(String, i64)> = Vec::new();
+            if let Some(list) = self.trig.group_anchors.get(g) {
+                for &si in list {
+                    let ids = &self.trig.anchors[si].groups;
+                    if ids.is_empty() { continue; }
+                    let k = key(ids);
+                    if !seq.iter().any(|(x, _)| *x == k) { seq.push((k, *ids.iter().min().unwrap())); }
+                }
+            }
+            if let Some(list) = self.trig.group_cols.get(g) {
+                for &ci in list {
+                    let ids = &self.trig.meta[ci].groups;
+                    if ids.is_empty() { continue; }
+                    let k = key(ids);
+                    if !seq.iter().any(|(x, _)| *x == k) { seq.push((k, *ids.iter().min().unwrap())); }
+                }
+            }
+            for (k, lo) in seq { if seen_keys.insert(k.clone()) { keys.push((k, lo)); } }
         }
+        let mut sprites: Vec<usize> = Vec::new();
+        let mut cols: Vec<usize> = Vec::new();
+        for (k, lo) in keys {
+            if let Some(list) = self.trig.group_anchors.get(&lo) {
+                for &si in list { if key(&self.trig.anchors[si].groups) == k { sprites.push(si); } }
+            }
+            if let Some(list) = self.trig.group_cols.get(&lo) {
+                for &ci in list { if key(&self.trig.meta[ci].groups) == k { cols.push(ci); } }
+            }
+        }
+        (sprites, cols)
+    }
+
+    fn apply_group_transforms(&mut self, groups: &[i64]) {
+        let (sprite_order, col_order) = self.combo_order(groups);
         self.trig.center_cache = Some(BTreeMap::new());
-        self.apply_sprite_group_transforms(groups);
-        for ci in order { self.apply_collider_transform(ci); }
+        self.apply_sprite_group_transforms(sprite_order);
+        for ci in col_order { self.apply_collider_transform(ci); }
         self.trig.center_cache = None;
+    }
+
+    /// `_settleGroupTriggers`: the move / rotate / alpha triggers before a start position are applied at once, not tweened.
+    pub fn settle_group_triggers(&mut self, target_x: f64) {
+        self.begin_group_transform_batch();
+        while self.trig.move_idx < self.trig.l.moves.len() {
+            let ti = self.trig.move_idx;
+            let t = self.trig.l.moves[ti].clone();
+            if t.x > target_x { break; }
+            self.trig.move_idx += 1;
+            if t.b.spawn_triggered || t.touch { continue; }
+            if t.lock_x || t.lock_y || t.lock_cam_x || t.lock_cam_y { continue; }
+            let off = self.trig.offsets.entry(t.target).or_insert((0.0, 0.0));
+            off.0 += t.offset_x;
+            off.1 -= t.offset_y;
+            push_unique(&mut self.trig.pending, t.target);
+        }
+        while self.trig.rotate_idx < self.trig.l.rotates.len() {
+            let ti = self.trig.rotate_idx;
+            let t = self.trig.l.rotates[ti].clone();
+            if t.x > target_x { break; }
+            self.trig.rotate_idx += 1;
+            if t.b.spawn_triggered { continue; }
+            let rs = self.trig.rotations.entry(t.target).or_insert(RotData { total_rad: 0.0, center: t.center, lock_rotation: t.lock_rotation });
+            rs.total_rad += (t.degrees + t.times360 * 360.0) * PI / 180.0;
+            rs.center = t.center;
+            rs.lock_rotation = t.lock_rotation;
+            push_unique(&mut self.trig.pending, t.target);
+        }
+        let mut alpha_changed = false;
+        while self.trig.alpha_idx < self.trig.l.alphas.len() {
+            let ti = self.trig.alpha_idx;
+            let t = self.trig.l.alphas[ti].clone();
+            if t.x > target_x { break; }
+            self.trig.alpha_idx += 1;
+            if t.b.spawn_triggered || t.touch { continue; }
+            self.trig.group_opacity.insert(t.target_group, js_max(0.0, js_min(1.0, t.target_opacity)));
+            alpha_changed = true;
+        }
+        self.flush_group_transform_batch();
+        if alpha_changed { self.fx.alpha_force = true; }
     }
 
     pub fn begin_group_transform_batch(&mut self) { self.trig.defer = true; self.trig.pending.clear(); }
@@ -1130,7 +1206,7 @@ impl Game {
     }
 
     pub fn step_alpha(&mut self, dt: f64) {
-        let mut changed = false;
+        let mut touched: Vec<i64> = Vec::new();
         let mut i = 0;
         while i < self.trig.active_alpha.len() {
             self.trig.active_alpha[i].elapsed += dt;
@@ -1141,11 +1217,11 @@ impl Game {
             let op = a.start + (t.target_opacity - a.start) * progress;
             let clamped = js_max(0.0, js_min(1.0, op));
             let g = t.target_group;
-            if self.trig.group_opacity.get(&g).copied() != Some(clamped) { changed = true; }
+            if self.trig.group_opacity.get(&g).copied() != Some(clamped) { push_unique(&mut touched, g); }
             self.trig.group_opacity.insert(g, clamped);
             if progress >= 1.0 { self.trig.active_alpha.remove(i); } else { i += 1; }
         }
-        self.apply_alpha(changed);
+        self.apply_alpha(&touched);
     }
 
     pub fn reset_alpha(&mut self) { self.trig.alpha_idx = 0; self.trig.active_alpha.clear(); self.trig.touch_alpha.clear(); self.trig.group_opacity.clear(); self.sprite_reset_alpha(); }
@@ -1161,6 +1237,7 @@ impl Game {
     }
 
     // ---- toggle by group number (the `{ targetGroup, activate }` calls made by other triggers) ----
+    pub fn toggle_group_pub(&mut self, tg: i64, activate: bool) { self.toggle_group(tg, activate); }
     fn toggle_group(&mut self, tg: i64, activate: bool) {
         if tg <= 0 { return; }
         if activate { self.trig.toggled_off.remove(&tg); } else { self.trig.toggled_off.insert(tg); }

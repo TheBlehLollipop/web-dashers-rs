@@ -1050,6 +1050,7 @@ window.LevelObject = class LevelObject {
           if (!groupColliders.length) delete this._groupColliders[groupId];
         }
       }
+      this._groupLayoutVersion = (this._groupLayoutVersion || 0) + 1;
     }
 
     const restoreLevelObj = this._resetobject?.[linkedObjectId];
@@ -1195,6 +1196,7 @@ window.LevelObject = class LevelObject {
     this._timeWarp = 1;
     this._timeWarpTriggerIdx = 0;
     this._timeWarpTouchActivated = new Set();
+    this._dashTouchIndex = null;
     this._timeWarpTriggers.sort((a, b) => a.x - b.x);
   }
 
@@ -1214,7 +1216,7 @@ window.LevelObject = class LevelObject {
     if (playerY === null) return;
     const half = 30 + (this._scene?._state?.isMini ? 18 : 30);
     const half2 = 30 + (this._scene?._state2?.isMini ? 18 : 30);
-    for (const trig of this._timeWarpTriggers) {
+    for (const trig of this._nearTrigs(this._timeWarpTriggers, playerX, Math.max(half, half2))) {
       if (!trig.touchTriggered || trig.spawnTriggered || this._timeWarpTouchActivated.has(trig.uid) ||
           !this._isTriggerSaveObjectLive(trig.uid) || this._isTriggerToggledOff(trig)) continue;
       if ((Math.abs(trig.x - playerX) <= half && Math.abs(trig.y - playerY) <= half) ||
@@ -1260,6 +1262,7 @@ window.LevelObject = class LevelObject {
       }
     }
 
+    this._settleGroupTriggers(targetX);
     this.checkTimeWarpTriggers(targetX);
     this.checkAnimationTriggers(targetX);
 
@@ -1281,6 +1284,54 @@ window.LevelObject = class LevelObject {
     if (Array.isArray(this._touchTriggers)) {
       this.checkTouchTriggers(targetX);
     }
+  }
+  _settleGroupTriggers(targetX) {
+    this._groupOffsets ||= {};
+    this._groupRotations ||= {};
+    this._groupOpacity ||= {};
+    this.beginGroupTransformBatch();
+    const dirty = this._getDirtyGroupSet();
+
+    while (this._moveTriggerIdx < this._moveTriggers.length) {
+      const trig = this._moveTriggers[this._moveTriggerIdx];
+      if (trig.x > targetX) break;
+      this._moveTriggerIdx++;
+      if (trig.spawnTriggered || trig.touchTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
+      if (trig.lockX || trig.lockY || trig.lockCameraX || trig.lockCameraY) continue;
+      if (!this._groupOffsets[trig.targetGroup]) {
+        this._groupOffsets[trig.targetGroup] = { x: 0, y: 0 };
+      }
+      const off = this._groupOffsets[trig.targetGroup];
+      off.x += trig.offsetX;
+      off.y -= trig.offsetY;
+      dirty.add(trig.targetGroup);
+    }
+
+    while (this._rotateTriggerIdx < this._rotateTriggers.length) {
+      const trig = this._rotateTriggers[this._rotateTriggerIdx];
+      if (trig.x > targetX) break;
+      this._rotateTriggerIdx++;
+      if (trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
+      if (!this._groupRotations[trig.targetGroup]) {
+        this._groupRotations[trig.targetGroup] = { totalRad: 0, centerGroupId: trig.centerGroup || 0, lockRotation: !!trig.lockRotation };
+      }
+      const rotState = this._groupRotations[trig.targetGroup];
+      rotState.totalRad += (trig.degrees + trig.times360 * 360) * Math.PI / 180;
+      rotState.centerGroupId = trig.centerGroup || 0;
+      rotState.lockRotation = !!trig.lockRotation;
+      dirty.add(trig.targetGroup);
+    }
+
+    while (this._alphaTriggerIdx < this._alphaTriggers.length) {
+      const trig = this._alphaTriggers[this._alphaTriggerIdx];
+      if (trig.x > targetX) break;
+      this._alphaTriggerIdx++;
+      if (trig.spawnTriggered || trig.touchTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
+      this._groupOpacity[trig.targetGroup] = Math.max(0, Math.min(1, trig.targetOpacity));
+      this._alphaForceApply = true;
+    }
+
+    this.flushGroupTransformBatch();
   }
   loadLevel(levelData) {
     let {
@@ -2498,6 +2549,7 @@ window.LevelObject = class LevelObject {
           if (!this._groupSprites[groupId]) this._groupSprites[groupId] = [];
           this._groupSprites[groupId].push(textSprite);
         }
+        this._groupLayoutVersion = (this._groupLayoutVersion || 0) + 1;
       }
     }
 
@@ -2593,6 +2645,10 @@ window.LevelObject = class LevelObject {
   }
 
   _spawnObject(levelObj) {
+    this._dashTouchIndex = null;
+    this._dashLdmTargets = null;
+    this._dashVisualIndex = null;
+    this._dashEmitterRange = null;
   this.objectSprites = this.objectSprites || [];
 
   const scene = this._scene;
@@ -3111,6 +3167,7 @@ window.LevelObject = class LevelObject {
         if (!this._groupSprites[gid]) this._groupSprites[gid] = [];
         this._groupSprites[gid].push(spr);
       }
+      this._groupLayoutVersion = (this._groupLayoutVersion || 0) + 1;
     };
 
     let portalBackSprite = null;
@@ -3649,6 +3706,7 @@ window.LevelObject = class LevelObject {
           if (!this._groupColliders[cgid]) this._groupColliders[cgid] = [];
           this._groupColliders[cgid].push(col);
         }
+        this._groupLayoutVersion = (this._groupLayoutVersion || 0) + 1;
       }
     };
 
@@ -3874,6 +3932,7 @@ window.LevelObject = class LevelObject {
             if (!this._groupSprites[gid]) this._groupSprites[gid] = [];
             this._groupSprites[gid].push(_padEmitter);
           }
+          this._groupLayoutVersion = (this._groupLayoutVersion || 0) + 1;
         }
         this.topContainer.add(_padEmitter);
       }
@@ -3886,6 +3945,7 @@ window.LevelObject = class LevelObject {
       orbObj.multiActivate = String(levelObj._raw?.[99] ?? levelObj._raw?.["99"] ?? "") === "1";
       orbObj.orbRotation = levelObj.rot || 0;
       orbObj._dashHoldTicks = 0;
+      if (levelObj.id === 3644) orbObj._raw = levelObj._raw || {};
       registerCollider(orbObj);
       this.objects.push(orbObj);
       hasCollisionEntry = true;
@@ -4147,6 +4207,51 @@ window.LevelObject = class LevelObject {
     }
     return _0x24b030 || EMPTY_TRIGGER_LIST;
   }
+
+  _nearTrigs(list, x, half) {
+    if (!list.length || window.isEditor || !Number.isFinite(x) || !Number.isFinite(half) || half < 0) return list;
+    const indexes = this._dashTouchIndex || (this._dashTouchIndex = new WeakMap());
+    let index = indexes.get(list);
+    if (!index || index.length !== list.length) {
+      const entries = [];
+      let sorted = true;
+      let prev = -Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (!t || !t.touchTriggered || t.spawnTriggered || !Number.isFinite(Number(t.x))) continue;
+        const tx = Number(t.x);
+        if (tx < prev) sorted = false;
+        prev = tx;
+        entries.push({t, x:tx, order:i});
+      }
+      if (!sorted) entries.sort((a,b) => a.x-b.x || a.order-b.order);
+      index = {length:list.length, entries, sorted, cell:NaN, half:NaN, candidates:[]};
+      indexes.set(list,index);
+    }
+    if (!index.entries.length) return index.candidates;
+    const cell = Math.floor(x / 128);
+    if (index.cell === cell && index.half === half) return index.candidates;
+    const left = cell * 128 - half, right = (cell + 1) * 128 + half;
+    const entries = index.entries;
+    let lo = 0, hi = entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (entries[mid].x < left) lo = mid + 1; else hi = mid;
+    }
+    let candidates = index.candidates;
+    candidates.length = 0;
+    if (index.sorted) {
+      for (let i = lo; i < entries.length && entries[i].x <= right; i++) candidates.push(entries[i].t);
+    } else {
+      const selected = [];
+      for (let i = lo; i < entries.length && entries[i].x <= right; i++) selected.push(entries[i]);
+      selected.sort((a,b) => a.order-b.order);
+      for (const e of selected) candidates.push(e.t);
+    }
+    index.cell = cell; index.half = half;
+    return candidates;
+  }
+
   checkTouchColorTriggers(playerX, playerY) {
     let triggered = null;
     const px = Number(playerX) || 0;
@@ -4157,7 +4262,7 @@ window.LevelObject = class LevelObject {
     const halfHitbox = 30 + playerHalfSize;
 
     if (this._touchColorTriggerSrcLen !== this._colorTriggers.length) this._buildTouchColorTriggers();
-    for (const trig of this._touchColorTriggers) {
+    for (const trig of this._nearTrigs(this._touchColorTriggers, px, halfHitbox)) {
       if (trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.index}`;
       if (this._touchColorTriggerActivated.has(uid)) continue;
@@ -4312,6 +4417,7 @@ window.LevelObject = class LevelObject {
       sprite._eeSectionIndex = nextSection;
       return;
     }
+    if (!sprite._eeGroups?.length) { this._dashVisualIndex = null; this._dashEmitterRange = null; }
     if (prevSection >= 0 && Array.isArray(this._sections?.[prevSection])) {
       const section = this._sections[prevSection];
       const idx = section.indexOf(sprite);
@@ -4320,7 +4426,7 @@ window.LevelObject = class LevelObject {
     this._sections[nextSection] ||= [];
     if (!this._sections[nextSection].includes(sprite)) this._sections[nextSection].push(sprite);
     sprite._eeSectionIndex = nextSection;
-    this._colorDirty = true;
+    this._queueColorForSpriteMove(prevSection, nextSection, sprite);
     if (this._flatDepth) {
       this._placeFlatSprite(sprite, this._isFlatSectionShown(nextSection));
       return;
@@ -4411,13 +4517,54 @@ window.LevelObject = class LevelObject {
       _0x141e9c.normal.visible = _0x488507;
     }
   }
+  _superCoolOptimizer(list, minX, maxX) {
+    if (!list || list.length < 64) return list;
+    if (window.isEditor) { this._dashVisualIndex = null; return list; }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX) || maxX < minX) return list;
+    const first = Math.floor(minX / 400), last = Math.floor(maxX / 400);
+    if (last - first > 128) return list;
+    const indexes = this._dashVisualIndex || (this._dashVisualIndex = new WeakMap());
+    let index = indexes.get(list);
+    if (!index || index.length !== list.length) {
+      const thingos = new Map(), dynamic = [];
+      for (let i = 0; i < list.length; i++) {
+        const spr = list[i];
+        if (!spr) continue;
+        const x = spr._eeWorldX;
+        if (!Number.isFinite(x) || (spr._eeGroups && spr._eeGroups.length)) {
+          dynamic.push(i); continue;
+        }
+        const cell = Math.floor(x / 400);
+        let thingo = thingos.get(cell);
+        if (!thingo) thingos.set(cell, thingo = []);
+        thingo.push(i);
+      }
+      index = {length:list.length, thingos, dynamic, first:NaN, last:NaN, order:[], result:[]};
+      indexes.set(list,index);
+    }
+    if (index.first === first && index.last === last) return index.result;
+    const order = index.order; order.length = 0;
+    for (const i of index.dynamic) order.push(i);
+    for (let cell = first; cell <= last; cell++) {
+      const thingo = index.thingos.get(cell);
+      if (thingo) for (const i of thingo) order.push(i);
+    }
+    order.sort((a,b)=>a-b);
+    const result = index.result; result.length = 0;
+    for (const i of order) result.push(list[i]);
+    index.first = first; index.last = last;
+    return result;
+  }
   _cullEmitters(cameraX) {
     const emitters = this._cullableEmitters;
     if (!emitters || !emitters.length) return;
     const minX = cameraX - 400;
     const maxX = cameraX + screenWidth + 400;
-    for (let i = 0; i < emitters.length; i++) {
-      const em = emitters[i];
+    const prev = this._dashEmitterRange;
+    const candidates = (!window.isEditor && prev && prev.list === emitters && prev.length === emitters.length) ? this._superCoolOptimizer(emitters, Math.min(minX, prev.minX), Math.max(maxX, prev.maxX)) : emitters;
+    this._dashEmitterRange = {list:emitters, length:emitters.length, minX, maxX};
+    for (let i = 0; i < candidates.length; i++) {
+      const em = candidates[i];
       if (!em || !em.scene) continue;
       const x = em._eeWorldX ?? em.x;
       const toggledOff = em._eeToggledOffGroups && em._eeToggledOffGroups.size > 0;
@@ -4426,33 +4573,37 @@ window.LevelObject = class LevelObject {
     }
   }
   updateVisibility(_0xa5f1e1) {
+    if (window.isEditor) { this._dashVisualIndex = null; this._dashEmitterRange = null; }
     this.updateTriggerEditorVisuals();
     this._cullEmitters(_0xa5f1e1);
+    if (!window.enableLDM) this._dashLdmTargets = null;
     if (window.enableLDM) {
       try {
-        if (this._endPortalEmitter && typeof this._endPortalEmitter.stop === 'function') {
+        if (this._endPortalEmitter && typeof this._endPortalEmitter.stop === 'function' && this._endPortalEmitter.emitting !== false) {
           this._endPortalEmitter.stop();
         }
       } catch (e) {}
       try {
-        if (Array.isArray(this._sections)) {
+        let targets = this._dashLdmTargets;
+        if (!targets || window.isEditor) {
+          targets = [];
           for (const sec of this._sections) {
             if (!Array.isArray(sec)) continue;
             for (const obj of sec) {
-              if (!obj) continue;
-              try {
-                if (typeof obj.stop === 'function') obj.stop();
-                if (obj.emitters && Array.isArray(obj.emitters)) {
-                  for (const em of obj.emitters) {
-                    try { if (typeof em.stop === 'function') em.stop(); } catch (e) {}
-                  }
-                }
-              } catch (e) {}
+              if (obj && (typeof obj.stop === 'function' || Array.isArray(obj.emitters))) targets.push(obj);
             }
+          }
+          if (!window.isEditor) this._dashLdmTargets = targets;
+        }
+        for (const obj of targets) {
+          if (!obj || obj.scene === null || obj.scene === undefined) continue;
+          if (typeof obj.stop === 'function' && obj.emitting !== false) obj.stop();
+          if (Array.isArray(obj.emitters)) for (const em of obj.emitters) {
+            if (em && typeof em.stop === 'function' && em.emitting !== false) em.stop();
           }
         }
       } catch (e) {}
-      try { if (this._glowSprites) for (const g of this._glowSprites) g.setVisible(false); } catch(e) {}
+      try { if (this._glowSprites) for (const g of this._glowSprites) if (g.visible) g.setVisible(false); } catch(e) {}
     }
     if (this._flatNeedsSort) this._sortFlatContainers();
     const _0x1dce22 = this._sectionContainers.length - 1;
@@ -4676,29 +4827,230 @@ window.LevelObject = class LevelObject {
   _applyGroupTransforms(groupIds) {
     if (this._deferGroupTransforms && groupIds === this._pendingTransformGroups) return;
     if (!groupIds.size) return;
-    const sprites = this._transformSpriteScratch || (this._transformSpriteScratch = new Set());
-    const colliders = this._transformColliderScratch || (this._transformColliderScratch = new Set());
-    sprites.clear();
-    colliders.clear();
+    if (!this._comboTable || this._comboBuiltVersion !== this._groupLayoutVersion) this._rebuildGroupCombos();
+    const byGroup = this._comboTable.byGroup;
+    const touched = this._comboTouchScratch || (this._comboTouchScratch = new Set());
+    touched.clear();
     for (const gid of groupIds) {
-      const groupSprites = this._dedupeGroupList("_groupSpriteDedupe", this._groupSprites?.[gid]);
-      if (groupSprites) for (const spr of groupSprites) sprites.add(spr);
-      const groupColliders = this._dedupeGroupList("_groupColliderDedupe", this._groupColliders?.[gid]);
-      if (groupColliders) for (const col of groupColliders) colliders.add(col);
+      const linked = byGroup.get(gid);
+      if (!linked) continue;
+      for (let i = 0; i < linked.length; i++) touched.add(linked[i]);
     }
+    if (!touched.size) return;
     const centerCache = this._groupCenterScratch || (this._groupCenterScratch = new Map());
     centerCache.clear();
     this._groupCenterCache = centerCache;
     try {
-      for (const spr of sprites) this._applyGroupedSpriteTransform(spr);
-      for (const col of colliders) this._applyGroupedColliderTransform(col);
+      for (const combo of touched) {
+        this._refreshComboState(combo);
+        if (combo.sprites.length) this._moveComboSprites(combo);
+        if (combo.colliders.length) this._moveComboColliders(combo);
+      }
     } finally {
       this._groupCenterCache = null;
-      sprites.clear();
-      colliders.clear();
+      touched.clear();
     }
   }
 
+  _rebuildGroupCombos() {
+    const combos = [];
+    const byKey = new Map();
+    const links = new Map();
+    const spriteOwner = new Map();
+    const colliderOwner = new Map();
+    const comboFor = (obj) => {
+      const ids = this._getObjectGroupIds(obj);
+      const key = ids.join(",");
+      let combo = byKey.get(key);
+      if (!combo) {
+        combo = { ids, sprites: [], colliders: [], steps: [], mx: 0, my: 0, spin: false, rotAdd: 0, rotAddDeg: 0 };
+        byKey.set(key, combo);
+        combos.push(combo);
+      }
+      return combo;
+    };
+    const link = (gid, combo) => {
+      let set = links.get(gid);
+      if (!set) {
+        set = new Set();
+        links.set(gid, set);
+      }
+      set.add(combo);
+    };
+    for (const key in this._groupSprites) {
+      const gid = Number(key);
+      const list = this._dedupeGroupList("_groupSpriteDedupe", this._groupSprites[key]);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const spr = list[i];
+        let combo = spriteOwner.get(spr);
+        if (!combo) {
+          combo = comboFor(spr);
+          spriteOwner.set(spr, combo);
+          combo.sprites.push(spr);
+        }
+        link(gid, combo);
+      }
+    }
+    for (const key in this._groupColliders) {
+      const gid = Number(key);
+      const list = this._dedupeGroupList("_groupColliderDedupe", this._groupColliders[key]);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const col = list[i];
+        let combo = colliderOwner.get(col);
+        if (!combo) {
+          combo = comboFor(col);
+          colliderOwner.set(col, combo);
+          combo.colliders.push(col);
+        }
+        link(gid, combo);
+      }
+    }
+    const byGroup = new Map();
+    for (const [gid, set] of links) byGroup.set(gid, [...set]);
+    this._comboTable = { combos, byGroup };
+    this._comboBuiltVersion = this._groupLayoutVersion;
+  }
+
+  _refreshComboState(combo) {
+    const ids = combo.ids;
+    const offsets = this._groupOffsets;
+    const rotations = this._groupRotations;
+    const steps = combo.steps;
+    steps.length = 0;
+    let mx = 0;
+    let my = 0;
+    let rotAdd = 0;
+    let rotAddDeg = 0;
+    let spin = false;
+    for (let i = 0; i < ids.length; i++) {
+      const gid = ids[i];
+      const off = offsets ? offsets[gid] : null;
+      if (off) {
+        mx += Number(off.x) || 0;
+        my += Number(off.y) || 0;
+      }
+      const rot = rotations ? rotations[gid] : null;
+      if (!rot || rot.totalRad === 0) continue;
+      spin = true;
+      if (!rot.lockRotation) {
+        rotAdd += rot.totalRad;
+        rotAddDeg += rot.totalRad * 180 / Math.PI;
+      }
+      if (rot.centerGroupId > 0) {
+        const center = this._getGroupCenter(rot.centerGroupId);
+        steps.push(center.cx, center.cy, rot.totalRad, Math.cos(rot.totalRad), Math.sin(rot.totalRad));
+      }
+    }
+    combo.mx = mx;
+    combo.my = my;
+    combo.spin = spin;
+    combo.rotAdd = rotAdd;
+    combo.rotAddDeg = rotAddDeg;
+  }
+
+  _moveComboSprites(combo) {
+    const list = combo.sprites;
+    const steps = combo.steps;
+    const stepEnd = steps.length;
+    const spin = combo.spin;
+    const rotAdd = combo.rotAdd;
+    const cosD = spin ? Math.cos(rotAdd) : 1;
+    const sinD = spin ? Math.sin(rotAdd) : 0;
+    const mx = combo.mx;
+    const my = combo.my;
+    for (let i = 0; i < list.length; i++) {
+      const spr = list[i];
+      if (!spr || !spr.active) continue;
+      const startX = spr._eeInitialWorldX !== undefined ? spr._eeInitialWorldX : (spr._origWorldX ?? spr.x);
+      const startY = spr._eeInitialBaseY !== undefined ? spr._eeInitialBaseY : (spr._origBaseY ?? spr.y);
+      let finalX = startX + mx;
+      let finalY = startY + my;
+      for (let k = 0; k < stepEnd; k += 5) {
+        const dx = finalX - steps[k];
+        const dy = finalY - steps[k + 1];
+        finalX = steps[k] + dx * steps[k + 3] - dy * steps[k + 4];
+        finalY = steps[k + 1] + dx * steps[k + 4] + dy * steps[k + 3];
+      }
+      if (!spr._beastManaged) {
+        let visX = spr._eeVisOffX || 0;
+        let visY = spr._eeVisOffY || 0;
+        if (spin && (visX || visY)) {
+          const rvx = visX * cosD - visY * sinD;
+          visY = visX * sinD + visY * cosD;
+          visX = rvx;
+        }
+        spr.x = finalX + visX;
+        spr.y = finalY + visY;
+        if (spin) spr.rotation = (spr._eeInitialRotationRad !== undefined ? spr._eeInitialRotationRad : 0) + rotAdd;
+      }
+      spr._eeWorldX = finalX;
+      spr._eeBaseY = finalY;
+      if (spr._eeSectionIndex !== this._getSectionIndexForWorldX(finalX)) this._refreshSpriteSection(spr);
+      if (spr._coinWorldX !== undefined) spr._coinWorldX = spr.x / 2;
+      if (spr._coinWorldY !== undefined) spr._coinWorldY = (460 - spr.y) / 2;
+    }
+  }
+
+  _moveComboColliders(combo) {
+    const list = combo.colliders;
+    const steps = combo.steps;
+    const stepEnd = steps.length;
+    const spin = combo.spin;
+    const mx = combo.mx;
+    const my = combo.my;
+    const flipped = this._comboColliderSteps || (this._comboColliderSteps = []);
+    flipped.length = 0;
+    for (let k = 0; k < stepEnd; k += 5) {
+      flipped.push(steps[k], this._screenYToCollisionY(steps[k + 1]), Math.cos(-steps[k + 2]), Math.sin(-steps[k + 2]));
+    }
+    const flippedEnd = flipped.length;
+    for (let i = 0; i < list.length; i++) {
+      const col = list[i];
+      if (!col) continue;
+      const startX = col._eeInitialBaseX !== undefined ? col._eeInitialBaseX : (col._origBaseX ?? col.x);
+      const startY = col._eeInitialBaseY !== undefined ? col._eeInitialBaseY : (col._origBaseY ?? col.y);
+      let finalX = startX + mx;
+      let finalY = startY - my;
+      for (let k = 0; k < flippedEnd; k += 4) {
+        const dx = finalX - flipped[k];
+        const dy = finalY - flipped[k + 1];
+        finalX = flipped[k] + dx * flipped[k + 2] - dy * flipped[k + 3];
+        finalY = flipped[k + 1] + dx * flipped[k + 3] + dy * flipped[k + 2];
+      }
+      col.x = finalX;
+      col.y = finalY;
+      col._baseX = finalX;
+      col._baseY = finalY;
+      if (spin) {
+        const rotDeg = (col._eeInitialRotationDegrees !== undefined ? col._eeInitialRotationDegrees : 0) + combo.rotAddDeg;
+        col.rotationDegrees = rotDeg;
+        col._baseRotationDegrees = rotDeg;
+        if (col._origRotationDegrees !== undefined) col._origRotationDegrees = rotDeg;
+      }
+      if (col._eeCollisionSectionIndex !== Math.max(0, Math.floor(finalX / 400))) this._refreshCollisionSection(col);
+    }
+  }
+
+  _queueColorForSpriteMove(prevSection, nextSection, sprite) {
+    const appliedLow = this._colorAppliedMin;
+    const appliedHigh = this._colorAppliedMax;
+    if (!(appliedLow >= 0) || !(this._visMinSec >= 0) || !this._visibleColorByChannel || !this._colorIndexStamp) {
+      this._colorDirty = true;
+      return;
+    }
+    const nowShown = nextSection >= this._visMinSec && nextSection <= this._visMaxSec;
+    const wasListed = prevSection >= appliedLow && prevSection <= appliedHigh;
+    if (!nowShown || wasListed) return;
+    const queue = this._colorEnterQueue || (this._colorEnterQueue = []);
+    if (queue.length > 4000) {
+      queue.length = 0;
+      this._colorDirty = true;
+      return;
+    }
+    queue.push(sprite);
+  }
 
   _getCombinedGroupOffset(obj, out = null) {
     const result = out || { x: 0, y: 0 };
@@ -4766,8 +5118,15 @@ window.LevelObject = class LevelObject {
         const { cx, cy } = this._getGroupCenter(rotData.centerGroupId);
         const dx = finalX - cx;
         const dy = finalY - cy;
-        const cosR = Math.cos(rotData.totalRad);
-        const sinR = Math.sin(rotData.totalRad);
+        if (rotData._dashAngle !== rotData.totalRad) {
+          rotData._dashAngle = rotData.totalRad;
+          rotData._dashCos = Math.cos(rotData.totalRad);
+          rotData._dashSin = Math.sin(rotData.totalRad);
+          rotData._dashNegCos = Math.cos(-rotData.totalRad);
+          rotData._dashNegSin = Math.sin(-rotData.totalRad);
+        }
+        const cosR = rotData._dashCos;
+        const sinR = rotData._dashSin;
         finalX = cx + dx * cosR - dy * sinR;
         finalY = cy + dx * sinR + dy * cosR;
       }
@@ -4826,9 +5185,15 @@ window.LevelObject = class LevelObject {
         const collisionCy = this._screenYToCollisionY(cy);
         const dx = finalX - cx;
         const dy = finalY - collisionCy;
-        const collisionRot = -rotData.totalRad;
-        const cosR = Math.cos(collisionRot);
-        const sinR = Math.sin(collisionRot);
+        if (rotData._dashAngle !== rotData.totalRad) {
+          rotData._dashAngle = rotData.totalRad;
+          rotData._dashCos = Math.cos(rotData.totalRad);
+          rotData._dashSin = Math.sin(rotData.totalRad);
+          rotData._dashNegCos = Math.cos(-rotData.totalRad);
+          rotData._dashNegSin = Math.sin(-rotData.totalRad);
+        }
+        const cosR = rotData._dashNegCos;
+        const sinR = rotData._dashNegSin;
         finalX = cx + dx * cosR - dy * sinR;
         finalY = collisionCy + dx * sinR + dy * cosR;
       }
@@ -4915,7 +5280,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._moveTriggers) {
+    for (const trig of this._nearTrigs(this._moveTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchMoveTriggerActivated.has(uid)) continue;
@@ -5160,7 +5525,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._spawnTriggers) {
+    for (const trig of this._nearTrigs(this._spawnTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchSpawnTriggerActivated.has(uid)) continue;
@@ -5218,7 +5583,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._alphaTriggers) {
+    for (const trig of this._nearTrigs(this._alphaTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchAlphaTriggerActivated.has(uid)) continue;
@@ -5231,6 +5596,9 @@ window.LevelObject = class LevelObject {
 
   stepAlphaTriggers(dt) {
     let changed = this._alphaForceApply === true || this._alphaAppliedSrc !== this._groupOpacity;
+    let everything = changed;
+    const touched = this._alphaTouchedGroups || (this._alphaTouchedGroups = new Set());
+    touched.clear();
     let i = 0;
     while (i < this._activeAlphaTweens.length) {
       const anim = this._activeAlphaTweens[i];
@@ -5242,7 +5610,10 @@ window.LevelObject = class LevelObject {
 
       const newOpacity = anim.startOpacity + (trig.targetOpacity - anim.startOpacity) * progress;
       const clamped = Math.max(0, Math.min(1, newOpacity));
-      if (this._groupOpacity[trig.targetGroup] !== clamped) changed = true;
+      if (this._groupOpacity[trig.targetGroup] !== clamped) {
+        changed = true;
+        touched.add(String(trig.targetGroup));
+      }
       this._groupOpacity[trig.targetGroup] = clamped;
 
       if (progress >= 1) {
@@ -5253,19 +5624,35 @@ window.LevelObject = class LevelObject {
     }
 
     const glowMultiplier = this._getGlowAlphaMultiplier();
-    if (glowMultiplier !== this._alphaAppliedGlowMultiplier) changed = true;
+    if (glowMultiplier !== this._alphaAppliedGlowMultiplier) {
+      changed = true;
+      everything = true;
+    }
     if (!changed) return;
     this._alphaForceApply = false;
     this._alphaAppliedSrc = this._groupOpacity;
     this._alphaAppliedGlowMultiplier = glowMultiplier;
 
-    for (const gid in this._groupOpacity) {
+    const opacities = this._groupOpacity;
+    const pending = everything ? Object.keys(opacities) : Array.from(touched);
+    for (let p = 0; p < pending.length; p++) {
+      const gid = pending[p];
       const sprites = this._groupSprites[gid];
       if (!sprites) continue;
-      const op = this._groupOpacity[gid];
       for (const spr of sprites) {
         if (!spr || !spr.active) continue;
         if (spr._eeActive) continue;
+        let op = opacities[gid];
+        if (!everything) {
+          const owned = spr._eeGroups;
+          let top = -1;
+          if (owned) {
+            for (let k = 0; k < owned.length; k++) {
+              if (owned[k] > top && opacities[owned[k]] !== undefined) top = owned[k];
+            }
+          }
+          if (top >= 0) op = opacities[top];
+        }
         const baseAlpha = spr._eeOrigAlpha ?? 1;
         const targetAlpha = baseAlpha * op * (spr._eeIsGlowSprite ? glowMultiplier : 1) * (spr._eeApproachAlpha ?? 1);
         if (typeof spr.setAlpha === "function") spr.setAlpha(targetAlpha);
@@ -5367,7 +5754,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._stopTriggers) {
+    for (const trig of this._nearTrigs(this._stopTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchStopTriggerActivated.has(uid)) continue;
@@ -5433,7 +5820,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._followPlayerYTriggers) {
+    for (const trig of this._nearTrigs(this._followPlayerYTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchFollowPlayerYTriggerActivated.has(uid)) continue;
@@ -5542,7 +5929,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._followTriggers) {
+    for (const trig of this._nearTrigs(this._followTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup},${trig.followGroup}`;
       if (this._touchFollowTriggerActivated.has(uid)) continue;
@@ -5592,6 +5979,15 @@ window.LevelObject = class LevelObject {
     this._followTriggerIdx = 0;
     this._activeFollowTweens = [];
     this._touchFollowTriggerActivated = new Set();
+  }
+
+  _activateToggleOrb(orb) {
+    const raw = orb?._raw || {};
+    this._executeToggleTrigger({
+      uid: orb._eeObjectId,
+      targetGroup: parseInt(raw[51] ?? raw["51"] ?? 0, 10),
+      activate: String(raw[56] ?? raw["56"] ?? "0") === "1"
+    });
   }
 
   _executeToggleTrigger(trig) {
@@ -5663,7 +6059,7 @@ window.LevelObject = class LevelObject {
     this._touchAnimationTriggerActivated ||= new Set();
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._animationTriggers) {
+    for (const trig of this._nearTrigs(this._animationTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.animateId}`;
       if (this._touchAnimationTriggerActivated.has(uid)) continue;
@@ -5710,7 +6106,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._toggleTriggers) {
+    for (const trig of this._nearTrigs(this._toggleTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchToggleTriggerActivated.has(uid)) continue;
@@ -5799,7 +6195,7 @@ window.LevelObject = class LevelObject {
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
 
-    for (const trig of this._shakeTriggers) {
+    for (const trig of this._nearTrigs(this._shakeTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.duration}`;
       if (this._touchShakeTriggerActivated.has(uid)) continue;
@@ -5824,7 +6220,7 @@ window.LevelObject = class LevelObject {
     const py = Number(playerY) || 0;
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._playerVisTriggers) {
+    for (const trig of this._nearTrigs(this._playerVisTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.hide}`;
       if (this._touchPlayerVisActivated.has(uid)) continue;
@@ -5894,7 +6290,7 @@ window.LevelObject = class LevelObject {
     this._touchOnDeathTriggerActivated ||= new Set();
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._onDeathTriggers) {
+    for (const trig of this._nearTrigs(this._onDeathTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchOnDeathTriggerActivated.has(uid)) continue;
@@ -5935,7 +6331,7 @@ window.LevelObject = class LevelObject {
     this._touchTouchTriggerActivated ||= new Set();
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._touchTriggers) {
+    for (const trig of this._nearTrigs(this._touchTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchTouchTriggerActivated.has(uid)) continue;
@@ -6036,7 +6432,7 @@ window.LevelObject = class LevelObject {
     this._touchPickupTriggerActivated ||= new Set();
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._pickupTriggers) {
+    for (const trig of this._nearTrigs(this._pickupTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.itemId}`;
       if (this._touchPickupTriggerActivated.has(uid)) continue;
@@ -6103,7 +6499,7 @@ window.LevelObject = class LevelObject {
     this._touchCountTriggerActivated ||= new Set();
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._countTriggers) {
+    for (const trig of this._nearTrigs(this._countTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchCountTriggerActivated.has(uid)) continue;
@@ -6223,7 +6619,7 @@ window.LevelObject = class LevelObject {
     this._touchInstantCountTriggerActivated ||= new Set();
     const playerHalfSize = (typeof playerSize === "number" ? playerSize : 20);
     const halfHitbox = 30 + playerHalfSize;
-    for (const trig of this._instantCountTriggers) {
+    for (const trig of this._nearTrigs(this._instantCountTriggers, px, halfHitbox)) {
       if (!trig || !trig.touchTriggered || trig.spawnTriggered || !this._isTriggerSaveObjectLive(trig.uid)) continue;
       const uid = trig.uid ?? `${trig.x},${trig.y},${trig.targetGroup}`;
       if (this._touchInstantCountTriggerActivated.has(uid)) continue;
@@ -6568,6 +6964,32 @@ window.LevelObject = class LevelObject {
     this._colorDirty = true;
   }
 
+  _advanceColorRefresh(tintSprite) {
+    let budget = 1500;
+    while (budget > 0) {
+      if (this._colorRefreshSec > this._visMaxSec) {
+        const loose = this._unsectionedColorSprites;
+        for (let i = 0; i < loose.length; i++) tintSprite(loose[i]);
+        this._colorRefreshActive = false;
+        return;
+      }
+      const section = this._sections[this._colorRefreshSec];
+      if (!section) {
+        this._colorRefreshSec++;
+        this._colorRefreshIdx = 0;
+        continue;
+      }
+      const end = Math.min(section.length, this._colorRefreshIdx + budget);
+      for (let j = this._colorRefreshIdx; j < end; j++) tintSprite(section[j]);
+      budget -= end - this._colorRefreshIdx;
+      this._colorRefreshIdx = end;
+      if (end >= section.length) {
+        this._colorRefreshSec++;
+        this._colorRefreshIdx = 0;
+      }
+    }
+  }
+
   _forEachVisibleColorSprite(callback) {
     for (let i = this._visMinSec; i <= this._visMaxSec; i++) {
       const section = this._sections[i];
@@ -6580,8 +7002,29 @@ window.LevelObject = class LevelObject {
 
   _colorsNeedApply(colorManager) {
     let dirty = this._colorDirty === true;
-    if (this._colorAppliedMin !== this._visMinSec || this._colorAppliedMax !== this._visMaxSec) dirty = true;
     let full = dirty;
+    const shiftSections = this._colorShiftSections || (this._colorShiftSections = []);
+    shiftSections.length = 0;
+    if (this._colorAppliedMin !== this._visMinSec || this._colorAppliedMax !== this._visMaxSec) {
+      dirty = true;
+      const oldMin = this._colorAppliedMin;
+      const oldMax = this._colorAppliedMax;
+      const newMin = this._visMinSec;
+      const newMax = this._visMaxSec;
+      const canSlide = !full
+        && this._visibleColorByChannel
+        && this._visibleColorStamp === this._colorIndexStamp
+        && oldMin >= 0 && newMin >= 0
+        && (this._colorSlideCount || 0) < 8;
+      if (canSlide) {
+        for (let i = newMin; i <= newMax; i++) {
+          if (i < oldMin || i > oldMax) shiftSections.push(i);
+        }
+      } else {
+        full = true;
+      }
+    }
+    if (this._colorEnterQueue && this._colorEnterQueue.length) dirty = true;
     const changed = this._colorChangedChannels || (this._colorChangedChannels = []);
     changed.length = 0;
     const lastHex = this._colorLastHex || (this._colorLastHex = {});
@@ -6603,10 +7046,12 @@ window.LevelObject = class LevelObject {
       }
     }
     this._colorFramesSinceApply = (this._colorFramesSinceApply || 0) + 1;
-    if (this._colorFramesSinceApply >= 30) {
-      dirty = true;
-      full = true;
+    if (this._colorFramesSinceApply >= 30 && !full && !this._colorRefreshActive) {
+      this._colorRefreshActive = true;
+      this._colorRefreshSec = this._visMinSec;
+      this._colorRefreshIdx = 0;
     }
+    if (this._colorRefreshActive) dirty = true;
     if (!this._visibleColorByChannel || this._visibleColorStamp !== this._colorIndexStamp) full = true;
     this._colorFullApply = full;
     return dirty;
@@ -6648,8 +7093,40 @@ window.LevelObject = class LevelObject {
           tintSprite(spr);
         }
       }
+      const adopt = (spr) => {
+        if (!spr || spr._eeTintStamp !== stamp || !spr.active) return;
+        const chans = spr._eeTintChannels;
+        for (let j = 0; j < chans.length; j++) {
+          const key = String(chans[j]);
+          (byChannel[key] || (byChannel[key] = [])).push(spr);
+        }
+        if (spr._SawColor !== undefined) {
+          const sawKey = String(spr._SawColor);
+          (byChannel[sawKey] || (byChannel[sawKey] = [])).push(spr);
+        }
+        tintSprite(spr);
+      };
+      const slid = this._colorShiftSections;
+      if (slid && slid.length) {
+        for (let i = 0; i < slid.length; i++) {
+          const section = this._sections[slid[i]];
+          if (!section) continue;
+          for (let j = 0; j < section.length; j++) adopt(section[j]);
+        }
+        this._colorSlideCount = (this._colorSlideCount || 0) + 1;
+        slid.length = 0;
+      }
+      const entering = this._colorEnterQueue;
+      if (entering && entering.length) {
+        for (let i = 0; i < entering.length; i++) adopt(entering[i]);
+        entering.length = 0;
+      }
+      if (this._colorRefreshActive) this._advanceColorRefresh(tintSprite);
       return;
     }
+    if (this._colorEnterQueue) this._colorEnterQueue.length = 0;
+    this._colorRefreshActive = false;
+    this._colorSlideCount = 0;
     const byChannel = {};
     const addTo = (chId, spr) => {
       const key = String(chId);
@@ -6781,6 +7258,8 @@ window.LevelObject = class LevelObject {
     const _0x29a51b = _0x2f36ed;
     const _0x548004 = _0x2f36ed + screenWidth;
     const _0x49c6d8 = _0x2f36ed + screenWidth / 2;
+    const calmMin = _0x29a51b + _0xa24372;
+    const calmMax = _0x548004 - _0xa24372;
     const _0x2d8f53 = Math.max(0, Math.floor((_0x29a51b - _0xa24372) / _0x221c93));
     const _0x2b19db = Math.min(this._sections.length - 1, Math.floor((_0x548004 + _0xa24372) / _0x221c93));
     for (let _0x1bd44f = _0x2d8f53; _0x1bd44f <= _0x2b19db; _0x1bd44f++) {
@@ -6792,6 +7271,7 @@ window.LevelObject = class LevelObject {
       const _0x8f9d56 = _0x20a3bb >= _0x29a51b + _0xa24372 && _0x20a3bb + _0x221c93 <= _0x548004 - _0xa24372;
       for (let _0x54aba7 = 0; _0x54aba7 < _0x2cff29.length; _0x54aba7++) {
         const effectSprite = _0x2cff29[_0x54aba7];
+        if (!effectSprite._eeActive && effectSprite._eeWorldX >= calmMin && effectSprite._eeWorldX <= calmMax) continue;
         if (_0x8f9d56) {
           if (effectSprite._eeActive) {
             effectSprite._eeActive = false;
@@ -6892,7 +7372,6 @@ window.LevelObject = class LevelObject {
   }
   setGroundColor(_0x3958eb) {
     if (window.isEditor) return; // not dealing with ts rn
-    if (this._ground2Tint === _0x3958eb) return;
     if (this._groundTint === _0x3958eb) return;
     this._groundTint = _0x3958eb;
     for (let _0x46c21a of this._groundTiles) {
@@ -6904,6 +7383,7 @@ window.LevelObject = class LevelObject {
   }
   setGround2Color(_0x3958eb) {
     if (window.isEditor) return; // not dealing with ts rn
+    if (this._ground2Tint === _0x3958eb) return;
     this._ground2Tint = _0x3958eb;
     for (let _0x46c21a of this._ground2Tiles || []) {
       _0x46c21a.setTint(_0x3958eb);
@@ -6921,7 +7401,7 @@ window.LevelObject = class LevelObject {
     const _targetAudioScale = Math.round(Math.min(_maxaudioScale, Math.max(0, _smoothMeter * 0.8)) * 1000) / 1000;
     const _minVisibleX = cameraX - 200;
     const _maxVisibleX = cameraX + viewportWidth + 200;
-    for (let _0x24afdb of this._audioScaleSprites) {
+    for (let _0x24afdb of this._superCoolOptimizer(this._audioScaleSprites, _minVisibleX, _maxVisibleX)) {
       if (!_0x24afdb || !_0x24afdb.active) continue;
       const _worldX = _0x24afdb._eeWorldX;
       if (Number.isFinite(_worldX) && (_worldX < _minVisibleX || _worldX > _maxVisibleX)) continue;
@@ -6931,7 +7411,7 @@ window.LevelObject = class LevelObject {
       }
     }
     const _pulse = Math.round((0.82 + _smoothMeter * 0.25) * 1000) / 1000;
-    for (const spr of this._audioPulseSprites) {
+    for (const spr of this._superCoolOptimizer(this._audioPulseSprites, _minVisibleX, _maxVisibleX)) {
       if (!spr || !spr.active) continue;
       const _worldX = spr._eeWorldX;
       if (Number.isFinite(_worldX) && (_worldX < _minVisibleX || _worldX > _maxVisibleX)) continue;
@@ -6944,7 +7424,7 @@ window.LevelObject = class LevelObject {
     const _clickMult = window.orbClickScale || 2.0;
     const _shrinkMs = window.orbClickShrinkTime || 250;
     const _pulseMult = Math.min(2.0, 1 + _smoothMeter * 0.2);
-    for (let _0xOrbSpr of this._orbSprites) {
+    for (let _0xOrbSpr of this._superCoolOptimizer(this._orbSprites, _minVisibleX, _maxVisibleX)) {
       if (!_0xOrbSpr || !_0xOrbSpr.active) continue;
       const _worldX = _0xOrbSpr._eeWorldX;
       if (Number.isFinite(_worldX) && (_worldX < _minVisibleX || _worldX > _maxVisibleX)) continue;
@@ -6971,6 +7451,8 @@ window.LevelObject = class LevelObject {
     }
   }
   resetVisibility() {
+    this._dashVisualIndex = null;
+    this._dashEmitterRange = null;
     this._visMinSec = -1;
     this._visMaxSec = -1;
   }
