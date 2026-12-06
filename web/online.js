@@ -4,7 +4,7 @@
 (() => {
   const E = window.WD_EVENTS, SECRET = "Wmfd2893gb7";
   // The Web Dashers GD proxies (the same ones the original uses): `POST <host>/<page>.php` and `GET <host>/audio-proxy?url=<song url>`.
-  // The last resort is our own Vercel proxy (`<proxy>/?url=<target>`, source "gd-proxy-vercel/api/proxy.js"). boomlings answers Cloudflare
+  // The last resort is our own Render proxy (`<proxy>/?url=<target>`, repo TheBlehLollipop/gd-proxy-render). boomlings answers Cloudflare
   // Workers with a 403 and sometimes a block page, so a host that does not answer with real data is skipped.
   const HOSTS = ["https://wd-gd-proxy-va.onrender.com", "https://wd-gd-proxy.vercel.app", "https://gd-proxy.webdashers.workers.dev"];
   const PROXY = "https://gd-proxy-usfp.onrender.com/?url=";
