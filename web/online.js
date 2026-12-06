@@ -3,20 +3,37 @@
 // asks the servers (through the same proxies the original uses), turns the answers into JSON for it, and starts a downloaded level.
 (() => {
   const E = window.WD_EVENTS, SECRET = "Wmfd2893gb7";
-  // The proxy of the Geometry Dash web port (a Vercel function, see "gd-proxy-vercel/api/proxy.js"; boomlings answers Cloudflare Workers with a 403): GET or POST
-  // `<worker>/?url=<target>` is fetched server side and handed back with CORS headers. It only lets boomlings.com, the GD CDN and Newgrounds through.
+  // The Web Dashers GD proxies (the same ones the original uses): `POST <host>/<page>.php` and `GET <host>/audio-proxy?url=<song url>`.
+  // The last resort is our own Vercel proxy (`<proxy>/?url=<target>`, source "gd-proxy-vercel/api/proxy.js"). boomlings answers Cloudflare
+  // Workers with a 403 and sometimes a block page, so a host that does not answer with real data is skipped.
+  const HOSTS = ["https://wd-gd-proxy.vercel.app", "https://gd-proxy.webdashers.workers.dev"];
   const PROXY = "https://agile-charcoal-cgr3w08-theblehlollipops-projects.vercel.app/?url=";
+  const blocked = (t) => /^\s*</.test(t) || /^error code/i.test(t);
   const GD = "https://www.boomlings.com/database/";
   for (const [n, f] of [["GJ_button02", "GJ_button_02"], ["loadingCircle", "loadingCircle"], ["GJ_square01", "GJ_square01"], ["GJ_square02", "GJ_square02"], ["GJ_square04", "GJ_square04"], ["GJ_square05", "GJ_square05"]]) window.WD_ASSETS.push([n, `../ref/assets/sprites/${f}.png`]);
 
-  // one form POST to a GD server page through the proxy
+  // one form POST to a GD server page through the proxies
   const post = async (path, body) => {
-    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 15000);
-    try {
-      const r = await fetch(PROXY + GD + path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body, signal: ctrl.signal });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return await r.text();
-    } finally { clearTimeout(timer); }
+    const tries = HOSTS.map((h) => `${h}/${path}`).concat(PROXY + GD + path);
+    let lastErr = null;
+    for (const url of tries) {
+      const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 15000);
+      try {
+        const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body, signal: ctrl.signal });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const t = await r.text();
+        if (blocked(t)) throw new Error("blocked");
+        return t;
+      } catch (e) { lastErr = e; } finally { clearTimeout(timer); }
+    }
+    throw lastErr || new Error("no proxy answered");
+  };
+  // a song file through the proxies (null when none has it)
+  const songFile = async (url) => {
+    for (const u of HOSTS.map((h) => `${h}/audio-proxy?url=${encodeURIComponent(url)}`).concat(PROXY + url)) {
+      try { const r = await fetch(u); if (r.ok) return await r.arrayBuffer(); } catch (e) {}
+    }
+    return null;
   };
   const kv = (str, sep) => { const p = str.split(sep), o = {}; for (let i = 0; i + 1 < p.length; i += 2) o[p[i]] = p[i + 1]; return o; };
   const b64 = (s) => { try { return atob((s || "").replace(/-/g, "+").replace(/_/g, "/")); } catch (e) { return ""; } };
@@ -190,9 +207,8 @@
     try { const info = await post("getGJSongInfo.php", `songID=${custom}&secret=${SECRET}`); url = decodeURIComponent((info.split("~|~10~|~")[1] || "").split("~|~")[0]); } catch (e) {}
     if (!url && Number(custom) >= 10000000) url = `https://geometrydashfiles.b-cdn.net/music/${custom}.ogg`;
     if (!url) return null;
-    const r = await fetch(PROXY + url);
-    if (!r.ok) return null;
-    const data = await r.arrayBuffer(); songPut(custom, data.slice(0));
+    const data = await songFile(url);
+    if (data) songPut(custom, data.slice(0));
     return data;
   };
   // a custom song by its Newgrounds id: from the IndexedDB copy, else downloaded through the proxy
