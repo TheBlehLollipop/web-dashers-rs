@@ -7,7 +7,7 @@
   // The last resort is our own Vercel proxy (`<proxy>/?url=<target>`, source "gd-proxy-vercel/api/proxy.js"). boomlings answers Cloudflare
   // Workers with a 403 and sometimes a block page, so a host that does not answer with real data is skipped.
   const HOSTS = ["https://wd-gd-proxy-va.onrender.com", "https://wd-gd-proxy.vercel.app", "https://gd-proxy.webdashers.workers.dev"];
-  const PROXY = "https://agile-charcoal-cgr3w08-theblehlollipops-projects.vercel.app/?url=";
+  const PROXY = "https://gd-proxy-usfp.onrender.com/?url=";
   const blocked = (t) => /^\s*</.test(t) || /^error code/i.test(t);
   const GD = "https://www.boomlings.com/database/";
   for (const [n, f] of [["GJ_button02", "GJ_button_02"], ["loadingCircle", "loadingCircle"], ["GJ_square01", "GJ_square01"], ["GJ_square02", "GJ_square02"], ["GJ_square04", "GJ_square04"], ["GJ_square05", "GJ_square05"]]) window.WD_ASSETS.push([n, `../ref/assets/sprites/${f}.png`]);
